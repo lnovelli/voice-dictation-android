@@ -69,12 +69,19 @@ class SpeechEngine private constructor(private val context: Context) {
         fun onState(state: String)
         /** Unvalidated, replaceable full-text hypothesis for a remote PCM stream only. */
         fun onPartial(text: String) {}
-        /** History only: filter time is null when no filter was applied. */
-        fun onHistoryTimings(filterNanos: Long?, modelNanos: Long) {}
+        fun onHistoryTimings(timings: HistoryTimings) {}
         // Called only after capture, final decode, native-lock and coroutine cleanup finish.
         // Both values are null when cancelled. Empty speech is reported as an error.
         fun onFinished(text: String?, error: String?)
     }
+
+    enum class PolishingOutcome { DISABLED, BELOW_MINIMUM, NOT_AUTHORIZED, APPLIED, ORIGINAL_KEPT }
+
+    data class HistoryTimings(
+        val recognitionNanos: Long,
+        val polishingNanos: Long?,
+        val polishingOutcome: PolishingOutcome
+    )
 
     private class Session(
         val owner: Any? = null,
@@ -91,8 +98,9 @@ class SpeechEngine private constructor(private val context: Context) {
         var advancedLocale: Locale? = null
         var previewEnabled = false
         var fluidHighPassEnabled = false
-        var highPassNanos: Long? = null
-        var historyModelNanos: Long? = null
+        var historyRecognitionNanos: Long? = null
+        var polishingNanos: Long? = null
+        var polishingOutcome = PolishingOutcome.DISABLED
         // Accessed only on the main thread.
         var publishedPreview = ""
         @Volatile var advancedJob: Job? = null
@@ -158,6 +166,7 @@ class SpeechEngine private constructor(private val context: Context) {
     private val prefs = AppPreferences(context)
     private val modelManager = ModelManager(context)
     private val transcriptPolisher = TranscriptPolisher()
+    private val genAiPromptPolisher = GenAiPromptPolisher()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val nativeLock = Mutex()
     private val recorderLock = Any()
@@ -341,7 +350,7 @@ class SpeechEngine private constructor(private val context: Context) {
                     }
                     if (!current.cancelled && prefs.serviceEnabled && completedSamples.isNotEmpty()) {
                         setState(false, true, "loading")
-                        val historyModelStart = if (current.historyAudioInputFileName != null)
+                        val historyRecognitionStart = if (current.historyAudioInputFileName != null)
                             SystemClock.elapsedRealtimeNanos() else null
                         current.text = if (current.advancedLocale != null) {
                             snapshotFinalizationSettings(current)
@@ -362,9 +371,9 @@ class SpeechEngine private constructor(private val context: Context) {
                                 }
                             }
                         }
-                        if (historyModelStart != null) {
-                            current.historyModelNanos = (SystemClock.elapsedRealtimeNanos() - historyModelStart -
-                                (current.highPassNanos ?: 0L)).coerceAtLeast(0L)
+                        if (historyRecognitionStart != null) {
+                            current.historyRecognitionNanos =
+                                SystemClock.elapsedRealtimeNanos() - historyRecognitionStart
                         }
                     }
                     completedSamples
@@ -392,25 +401,45 @@ class SpeechEngine private constructor(private val context: Context) {
                             current.finalPolishingConfiguration ?:
                             if (current.historyAudioInputFileName == null && polishingEnabled) {
                                 TranscriptPolishingConfiguration(
+                                    provider = prefs.transcriptPolishingProvider,
                                     baseUrl = prefs.transcriptPolishingEndpoint,
                                     model = prefs.transcriptPolishingModel,
                                     vocabulary = prefs.getVocabulary().toSet(),
-                                    systemPrompt = prefs.customTranscriptPolishingSystemPrompt ?: TranscriptPolisher.SYSTEM_PROMPT
+                                    systemPrompt = prefs.customTranscriptPolishingSystemPrompt ?: TranscriptPolisher.SYSTEM_PROMPT,
+                                    temperature = prefs.transcriptPolishingTemperature
                                 )
                             } else null
                         val polishingAllowed = polishingEnabled &&
                             (current.historyAudioInputFileName == null || current.historyPolishingConfiguration != null)
                         val shouldPolish = polishingThresholdMet || autoNumberPolishTriggered
+                        current.polishingOutcome = when {
+                            !polishingEnabled -> PolishingOutcome.DISABLED
+                            !polishingAllowed || polishingConfiguration == null -> PolishingOutcome.NOT_AUTHORIZED
+                            !shouldPolish -> PolishingOutcome.BELOW_MINIMUM
+                            else -> PolishingOutcome.ORIGINAL_KEPT
+                        }
                         if (!current.cancelled && polishingAllowed && shouldPolish && polishingConfiguration != null) {
                             setState(false, true, "polishing")
-                            val polishedText = transcriptPolisher.polish(
-                                baseUrl = polishingConfiguration.baseUrl,
-                                model = polishingConfiguration.model,
-                                vocabulary = polishingConfiguration.vocabulary,
-                                transcript = originalText,
-                                systemPrompt = polishingConfiguration.systemPrompt,
-                                chunks = null
-                            )
+                            val polishingStart = SystemClock.elapsedRealtimeNanos()
+                            val polishedText = when (polishingConfiguration.provider) {
+                                TranscriptPolishingProvider.HTTP_ENDPOINT ->
+                                    transcriptPolisher.polish(
+                                        baseUrl = polishingConfiguration.baseUrl,
+                                        model = polishingConfiguration.model,
+                                        vocabulary = polishingConfiguration.vocabulary,
+                                        transcript = originalText,
+                                        systemPrompt = polishingConfiguration.systemPrompt,
+                                        chunks = null,
+                                        temperature = polishingConfiguration.temperature.toDouble()
+                                    )
+                                TranscriptPolishingProvider.ANDROID_GENAI ->
+                                    genAiPromptPolisher.polish(
+                                        transcript = originalText,
+                                        systemPrompt = polishingConfiguration.systemPrompt,
+                                        requestedTemperature = polishingConfiguration.temperature
+                                    )
+                            }
+                            current.polishingNanos = SystemClock.elapsedRealtimeNanos() - polishingStart
                             if (!current.cancelled) setState(false, true, "processing")
                             val stillEnabled = if (current.finalTextSettingsCaptured) {
                                 current.finalPolishingEnabled
@@ -418,6 +447,7 @@ class SpeechEngine private constructor(private val context: Context) {
                                 prefs.transcriptPolishingEnabled
                             }
                             current.text = if (!current.cancelled && stillEnabled) {
+                                if (polishedText != null) current.polishingOutcome = PolishingOutcome.APPLIED
                                 applyTranscriptTransforms(polishedText ?: originalText)
                             } else correctedText
                         } else {
@@ -502,8 +532,10 @@ class SpeechEngine private constructor(private val context: Context) {
                             prefs.addHistoryItem(text, current.historyAudioFileName)
                         }
                         if (current.listener != null) {
-                            current.historyModelNanos?.let {
-                                current.listener.onHistoryTimings(current.highPassNanos, it)
+                            current.historyRecognitionNanos?.let {
+                                current.listener.onHistoryTimings(
+                                    HistoryTimings(it, current.polishingNanos, current.polishingOutcome)
+                                )
                             }
                             current.listener.onFinished(text, null)
                         } else onFinalResult?.invoke(text)
@@ -668,10 +700,12 @@ class SpeechEngine private constructor(private val context: Context) {
         current.finalPolishingAutoNumberSequences = prefs.transcriptPolishingAutoNumberSequences
         current.finalPolishingConfiguration = if (current.finalPolishingEnabled) {
             TranscriptPolishingConfiguration(
+                provider = prefs.transcriptPolishingProvider,
                 baseUrl = prefs.transcriptPolishingEndpoint,
                 model = prefs.transcriptPolishingModel,
                 vocabulary = prefs.getVocabulary().toSet(),
-                systemPrompt = prefs.customTranscriptPolishingSystemPrompt ?: TranscriptPolisher.SYSTEM_PROMPT
+                systemPrompt = prefs.customTranscriptPolishingSystemPrompt ?: TranscriptPolisher.SYSTEM_PROMPT,
+                temperature = prefs.transcriptPolishingTemperature
             )
         } else null
         current.finalTextSettingsCaptured = true
@@ -763,10 +797,8 @@ class SpeechEngine private constructor(private val context: Context) {
     private suspend fun decodeFluid(samples: FloatArray, current: Session): String =
         withContext(Dispatchers.Default) {
             val decoderSamples = if (current.fluidHighPassEnabled) {
-                val start = SystemClock.elapsedRealtimeNanos()
-                val filtered = FluidHighPassFilter.apply(samples) { current.cancelled || !prefs.serviceEnabled }
-                current.highPassNanos = SystemClock.elapsedRealtimeNanos() - start
-                filtered ?: return@withContext ""
+                FluidHighPassFilter.apply(samples) { current.cancelled || !prefs.serviceEnabled }
+                    ?: return@withContext ""
             } else samples
             nativeLock.withLock {
                 if (current.cancelled || !prefs.serviceEnabled) return@withLock ""

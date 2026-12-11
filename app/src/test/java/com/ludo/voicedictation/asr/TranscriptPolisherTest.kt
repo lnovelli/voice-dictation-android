@@ -1,9 +1,13 @@
 package com.ludo.voicedictation.asr
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TranscriptPolisherTest {
+    private val polisher = TranscriptPolisher()
+
     @Test fun stripsThroughClosingTagEvenWithoutOpeningTag() {
         assertEquals("Final transcript", TranscriptPolisher.stripThinkingPrefix("reasoning text</think>\nFinal transcript"))
     }
@@ -15,5 +19,48 @@ class TranscriptPolisherTest {
     @Test fun ignoresClosingTagCaseAndReturnsEmptyForThinkOnlyResponse() {
         assertEquals("Answer", TranscriptPolisher.stripThinkingPrefix("reasoning</THINK> Answer"))
         assertEquals("", TranscriptPolisher.stripThinkingPrefix("reasoning</think>"))
+    }
+
+    @Test fun acceptsPlainTextAsThePolishedTranscript() {
+        assertEquals(
+            "Cleaned transcript.",
+            polisher.parsePolishedTranscript("Cleaned transcript.", "Cleaned transcript.")
+        )
+        assertEquals(
+            "Cleaned transcript.",
+            polisher.parsePolishedTranscript("reasoning</think> Cleaned transcript.", "Cleaned transcript.")
+        )
+    }
+
+    @Test fun rendersRawTranscriptPlaceholderAndAppendsTranscriptForLegacyPrompts() {
+        assertEquals(
+            "Before <transcript>hello</transcript> after",
+            TranscriptPolisher.renderPromptTemplate(
+                "Before <transcript>${TranscriptPolisher.RAW_TRANSCRIPT_PLACEHOLDER}</transcript> after",
+                "hello"
+            )
+        )
+        assertEquals(
+            "Legacy prompt\n\n## Task\n<transcript>hello</transcript>\nCleaned:",
+            TranscriptPolisher.renderPromptTemplate("Legacy prompt", "hello")
+        )
+        assertEquals(
+            "<transcript>abc</transcript>",
+            TranscriptPolisher.renderPromptTemplate(
+                "<transcript>${TranscriptPolisher.RAW_TRANSCRIPT_PLACEHOLDER}</transcript>",
+                "a<b>c"
+            )
+        )
+    }
+
+    @Test fun polishedLengthMustStayWithinRequestedRatiosUsingCodePoints() {
+        assertTrue(TranscriptPolisher.hasSanePolishedLength("1234567890", "1234567"))
+        assertTrue(TranscriptPolisher.hasSanePolishedLength("1234567890", "123456789012"))
+        assertTrue(TranscriptPolisher.hasSanePolishedLength("1234567890", "12345"))
+        assertFalse(TranscriptPolisher.hasSanePolishedLength("1234567890", "1234"))
+        assertFalse(TranscriptPolisher.hasSanePolishedLength("1234567890", "1234567890123"))
+        assertTrue(TranscriptPolisher.hasSanePolishedLength("😀".repeat(10), "x".repeat(7)))
+        assertTrue(TranscriptPolisher.hasSanePolishedLength("😀".repeat(20), "x".repeat(9)))
+        assertFalse(TranscriptPolisher.hasSanePolishedLength("😀".repeat(20), "x".repeat(8)))
     }
 }

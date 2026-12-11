@@ -22,6 +22,7 @@ import com.ludo.voicedictation.data.HistoryItem
 import com.ludo.voicedictation.asr.SpeechEngine
 import com.ludo.voicedictation.asr.TranscriptPolisher
 import com.ludo.voicedictation.asr.TranscriptPolishingConfiguration
+import com.ludo.voicedictation.asr.TranscriptPolishingProvider
 import com.ludo.voicedictation.databinding.TabHistoryBinding
 import java.lang.ref.WeakReference
 import java.text.NumberFormat
@@ -194,19 +195,25 @@ class HistoryFragment : Fragment() {
         }
         val polishingConfiguration = if (prefs.transcriptPolishingEnabled) {
             TranscriptPolishingConfiguration(
+                provider = prefs.transcriptPolishingProvider,
                 baseUrl = prefs.transcriptPolishingEndpoint,
                 model = prefs.transcriptPolishingModel,
                 vocabulary = prefs.getVocabulary().toSet(),
-                systemPrompt = prefs.customTranscriptPolishingSystemPrompt ?: TranscriptPolisher.SYSTEM_PROMPT
+                systemPrompt = prefs.customTranscriptPolishingSystemPrompt ?: TranscriptPolisher.SYSTEM_PROMPT,
+                temperature = prefs.transcriptPolishingTemperature
             )
         } else null
         val message = if (polishingConfiguration != null) {
-            getString(
-                R.string.history_audio_reprocess_polish_warning,
-                polishingConfiguration.baseUrl,
-                polishingConfiguration.model,
-                polishingConfiguration.vocabulary.size
-            )
+            when (polishingConfiguration.provider) {
+                TranscriptPolishingProvider.HTTP_ENDPOINT -> getString(
+                    R.string.history_audio_reprocess_polish_warning,
+                    polishingConfiguration.baseUrl,
+                    polishingConfiguration.model,
+                    polishingConfiguration.vocabulary.size
+                )
+                TranscriptPolishingProvider.ANDROID_GENAI ->
+                    getString(R.string.history_audio_reprocess_local_polish_warning)
+            }
         } else getString(R.string.history_audio_reprocess_confirm)
         MaterialAlertDialogBuilder(requireContext())
             .setTitle(R.string.history_audio_reprocess)
@@ -238,19 +245,17 @@ class HistoryFragment : Fragment() {
         val fragment = WeakReference(this)
         val startedAt = SystemClock.elapsedRealtime()
         val listener = object : SpeechEngine.ExternalListener {
-            private var filterNanos: Long? = null
-            private var modelNanos: Long? = null
+            private var timings: SpeechEngine.HistoryTimings? = null
             override fun onState(state: String) = Unit
 
-            override fun onHistoryTimings(filterNanos: Long?, modelNanos: Long) {
-                this.filterNanos = filterNanos
-                this.modelNanos = modelNanos
+            override fun onHistoryTimings(timings: SpeechEngine.HistoryTimings) {
+                this.timings = timings
             }
 
             override fun onFinished(text: String?, error: String?) {
                 val elapsedMillis = SystemClock.elapsedRealtime() - startedAt
                 val updated = text?.let { preferences.updateHistoryTranscript(item.id, it) } == true
-                fragment.get()?.finishAudioReprocess(item.id, updated, text != null, error, elapsedMillis, filterNanos, modelNanos)
+                fragment.get()?.finishAudioReprocess(item.id, updated, text != null, error, elapsedMillis, timings)
             }
         }
         val authorizedPolishing = polishingConfiguration?.takeIf { prefs.transcriptPolishingEnabled }
@@ -279,7 +284,7 @@ class HistoryFragment : Fragment() {
 
     private fun finishAudioReprocess(
         itemId: String, updated: Boolean, hadText: Boolean, error: String?, elapsedMillis: Long,
-        filterNanos: Long?, modelNanos: Long?
+        timings: SpeechEngine.HistoryTimings?
     ) {
         if (reprocessingItemId == itemId) {
             reprocessingItemId = null
@@ -291,13 +296,29 @@ class HistoryFragment : Fragment() {
                 updated -> {
                     val format = NumberFormat.getNumberInstance().apply { maximumFractionDigits = 3 }
                     val total = format.format(elapsedMillis / 1000.0)
-                    if (modelNanos == null) getString(R.string.history_audio_reprocess_done, total)
+                    if (timings == null) getString(R.string.history_audio_reprocess_done, total)
                     else {
-                        val filter = filterNanos?.let {
-                            getString(R.string.history_audio_filter_seconds, format.format(it / 1_000_000_000.0))
-                        } ?: getString(R.string.history_audio_filter_not_used)
-                        getString(R.string.history_audio_reprocess_timing, total, filter,
-                            format.format(modelNanos / 1_000_000_000.0))
+                        val polishingSeconds = timings.polishingNanos?.let {
+                            format.format(it / 1_000_000_000.0)
+                        }
+                        val polishing = when (timings.polishingOutcome) {
+                            SpeechEngine.PolishingOutcome.DISABLED ->
+                                getString(R.string.history_polishing_disabled)
+                            SpeechEngine.PolishingOutcome.BELOW_MINIMUM ->
+                                getString(R.string.history_polishing_below_minimum)
+                            SpeechEngine.PolishingOutcome.NOT_AUTHORIZED ->
+                                getString(R.string.history_polishing_not_authorized)
+                            SpeechEngine.PolishingOutcome.APPLIED ->
+                                getString(R.string.history_polishing_seconds, polishingSeconds)
+                            SpeechEngine.PolishingOutcome.ORIGINAL_KEPT ->
+                                getString(R.string.history_polishing_original_kept, polishingSeconds)
+                        }
+                        getString(
+                            R.string.history_audio_reprocess_timing,
+                            format.format(timings.recognitionNanos / 1_000_000_000.0),
+                            polishing,
+                            total
+                        )
                     }
                 }
                 hadText -> null // The history entry was deleted before completion.

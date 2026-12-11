@@ -1,25 +1,37 @@
-# Model installation and ASR validation
+# Models and ASR validation
 
-## Model catalog and safe extraction
+## Model lifecycle
 
-When changing model or provider selectors, refresh associated controls, explanations and warnings across relevant screens; scope model-specific controls to supported models, preserve shared settings and their values, and retain existing model files during migrations. An incompatible model revision needs a separate install directory and aligned archive/member size and digest pins; match chunk limits to the actual verified graph.
+Treat `ModelInfo`/`ModelManager` and the current catalog as authoritative for asset
+names, sizes, digests and model limits. Download over HTTPS into unique app-private
+staging directories; validate archive paths, regular-file types, exact contents and
+hashes before installation. On cancellation or failure, preserve the prior model.
+Do not silently remove user models during migrations.
 
-Inspect `ModelInfo`, `ModelManager`, preferences, Settings, readiness/delete and all live, file and History dispatch paths together. Initialize before capture or buffer all audio while loading. Check the exact release asset name, size, contents and digest against the authoritative release listing; validate user-supplied names literally, never silently repair them.
+Installed files only establish readiness. They do not prove native ABI compatibility,
+NPU execution, successful inference, accuracy, latency or memory use. Keep CPU and
+QNN assets, model IDs and installation directories distinct; QNN contexts are
+hardware/runtime-specific and must not silently fall back to CPU.
 
-For an ASR regression, compare old and current code and uncommitted changes, model URL/checksum, runtime, persisted decoding options, audio preprocessing and final text rules. A reused preference may start affecting a model it previously bypassed. When authorized, compare the same recording and settings; distinguish code inspection from measured device behavior.
+To regenerate Fluid Speech Pro SM8750 context binaries, follow the
+[QNN conversion recipe](fluid-qnn/README.md). It records pinned inputs, export and
+calibration steps, QAIRT conversion commands, tensor contracts, packaging and
+verification limits. Review model, dataset and SDK licenses before use.
 
-`ModelManager` stages downloads in unique app-private directories and verifies a SHA-256 when specified by the catalog. Admit exactly the four expected filenames under the model root, ignore other entries without resolving their paths, and reject duplicates, missing entries, malformed headers and non-regular file types. Commons Compress `isFile()` is insufficient: require `TarConstants.LF_NORMAL` or `LF_OLDNORM` explicitly. Verify staged files before install; preserve existing model directories including partial ones, restore on failed swap where possible, and clean staging on failure/cancellation. Do not silently delete older user models as a selection migration. Model storage is under app-private `filesDir/models`; do not assume ordinary file managers can access it.
+## ASR validation
 
-Fluid Speech Pro by FluidVoice ([model card](https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)) uses the official sherpa split INT8 ONNX conversion, based on NVIDIA Parakeet TDT 0.6B v3 and Moondream Parakeet Ultra. Its seven direct files are pinned to Hugging Face revision `fa588e9f87f1b9ad0ca2e2d8f7eaf84dc3803581`: the three graphs, their adjacent `.onnx.data` weights and `vocab.txt` (not `tokens.txt`). Catalog sizes and LFS SHA-256 values come from the Hugging Face model API; the Git-managed vocabulary SHA-256 is calculated from the pinned file. Download into a unique staging directory over HTTPS, reject non-HTTPS redirects and size mismatches, and verify each file's digest before swapping into place. Readiness checks exact file sizes, not a full rehash at every settings refresh. Cancellation or failed validation removes staging and keeps the previous installation. The model detects 25 European languages and runs after Stop; VAD suggests chunk boundaries, with a 30-second CPU limit. The bundled Silero V4 INT8 model is from [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.int8.onnx), SHA-256 `c36d490aff5ab924ca6c7aeec4d8f6bd3d22db6fa17611b9c5b17eae58ac3a20`, MIT licensed. ASR behavior and native/device compatibility require separate validation.
+For a regression, compare the same source audio, model/runtime, language, decoding
+settings and text-processing preferences. Use human-reference targets and negative
+controls (including silence, quiet speech, pauses and continuous speech); identify
+synthetic audio as such. Host runs are diagnostic only. Measure recognition quality,
+latency, memory, power and cancellation on target Android devices before making
+claims.
 
-The experimental Fluid Speech Pro NPU selections download separate pinned ZIPs for 10-second, 15-second and 30-second SM8750 QNN context/token files. Each has a separate model ID and installation directory. The original model ID retains the 10-second directory and catalog, so an existing download can be reused; the 15-second and 30-second entries require their own downloads. The app verifies each archive's exact size and SHA-256, then verifies each extracted file's size and SHA-256 in staging before installation. Cancellation and failure clean staging and preserve the existing directory, including partial installations; deleting one selection does not delete the other. The 1000-, 1500- and 3000-frame encoders were exported from Fluid's NeMo checkpoint with its `fv_insert` block, then converted with QAIRT 2.40 using 18 FLEURS calibration clips across English, Italian and French. The app packages QNN JNI from the upstream demo, Kotlin API rebuilt from its matching revision `935e5ded`, and QAIRT 2.40 V79 libraries, with CPU bindings retained in the QNN-enabled AAR. The demo and original CPU AAR both report version 2.0.1 but use different JNI field contracts, so do not substitute the original Kotlin API for the matched one. The QNN runtime requires a `<blk>` token, so the pinned space-blank table is converted to a temporary token table at initialization. SDK metadata confirms the 15-second encoder's QNN input `[1,1500,128]` and output `[1,188,1024]`; no on-device recognition, accuracy, latency or memory test has been performed for this version. Model readiness means files are installed, not that the NPU works. See the [reconstruction recipe](fluid-qnn/README.md).
+Nemotron acoustic hotword bias is experimental and can alter unrelated words or
+hallucinate. Keep it opt-in and off by default; spelling hints are a separate
+post-recognition transform and cannot restore unheard words. Do not promote bias
+settings based on a single positive example.
 
-For QNN packaging changes, compare actual AAR class fields and JVM descriptors (`javap -private -s`) with the exact native build's `GetFieldID` usage. Verify native extraction, ADSP library search paths and actual APK contents; a Java configuration type alone does not establish native support. Provide a real verified model download or an explicit local import if no asset is hosted. Check fixed-window padding and whether thread controls apply to the selected backend before making latency claims. The current reconstruction recipe remains explicitly incomplete and unverified as noted there.
-
-## Streaming and vocabulary
-
-The 560 ms Nemotron option is retired; existing selections and older settings backups migrate to the 1.12 s option on preference read. Do not delete the old model files during migration. The 1.12 s files may still need downloading.
-
-The app uses Nemotron streaming through the packaged sherpa-onnx runtime. Keep endpoint resets disabled when Stop is user-controlled. Language defaults to automatic detection; Settings also offers the model's transcription-ready and broad-coverage locales, with exact prompt codes and a warning that broad coverage has higher error rates. Snapshot the choice once per session and set the online stream's `language` option before its first waveform, including file, History and remote PCM paths. Fluid Speech Pro has no language-conditioning input and remains automatic; ML Kit has its own explicit locale. A Nemotron prompt steers recognition, not a guarantee of output language or accuracy. Finalization padding is separate from original audio; a past host experiment's 1.28 s tail matched a 2.4 s control at three shifts of one English sample, not proof of universal flush or Android performance. ML Kit GenAI Speech Recognition Advanced is an independent optional engine; consult [Google's documentation](https://developers.google.com/ml-kit/genai/speech-recognition/android), check the exact advanced configuration and locale with `checkStatus()`, and handle all four statuses. A downloadable model is not inference-ready. Never fall back to Basic without explicit user intent.
-
-For vocabulary work distinguish acoustic decoder bias from text-only spelling and replacement. Sherpa-onnx 2.0.1 supports streaming NeMo modified beam search and hotwords; this acoustic bias is Nemotron-specific. Bias can change unrelated words or produce hallucinations, so retain an unbiased default and do not claim accuracy guarantees. When evaluating, compare bias on/off on the same human-reference targets and negatives, including silence, noise, pauses and continuous speech; label synthetic/TTS samples honestly. Host inference is not phone lifecycle or performance validation.
+For ML Kit, check the exact feature/model status and handle unavailable, downloadable,
+downloading and available states explicitly. Model availability is not inference
+success. Do not silently substitute another recognizer or language.

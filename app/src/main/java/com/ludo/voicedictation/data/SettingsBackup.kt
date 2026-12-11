@@ -4,6 +4,7 @@ import android.content.SharedPreferences
 import android.util.JsonReader
 import android.util.JsonToken
 import com.ludo.voicedictation.asr.NemotronLanguages
+import com.ludo.voicedictation.asr.TranscriptPolishingProvider
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.StringReader
@@ -22,11 +23,13 @@ internal object SettingsBackup {
     private val ints = setOf(
         "asr_thread_count", "history_limit", "overlay_opacity", "overlay_scale_percent",
         "acoustic_max_active_paths", "polishing_minimum_words", "overlay_x", "overlay_y",
-        "overlay_x_portrait", "overlay_y_portrait", "overlay_x_landscape", "overlay_y_landscape"
+        "overlay_x_portrait", "overlay_y_portrait", "overlay_x_landscape", "overlay_y_landscape",
+        "transcript_polishing_temperature_tenths"
     )
     private val strings = setOf(
         "selected_model", "mlkit_locale_tag", "nemotron_language", "preferred_microphone_v1", "transcript_removal_words",
-        "transcript_polishing_endpoint", "transcript_polishing_model", "transcript_polishing_system_prompt"
+        "transcript_polishing_provider", "transcript_polishing_endpoint", "transcript_polishing_model",
+        "transcript_polishing_system_prompt"
     )
     private val settingsKeys = booleans + ints + strings + setOf(
         "acoustic_hotwords_score", "vocabulary", "string_replacement_rules"
@@ -127,6 +130,7 @@ internal object SettingsBackup {
                 "overlay_scale_percent" -> number in 50..150 && number % 5 == 0
                 "acoustic_max_active_paths" -> number in 2..8
                 "polishing_minimum_words" -> number in 0..20
+                "transcript_polishing_temperature_tenths" -> number in 0..10
                 else -> true // Coordinates can be negative and are clamped to the display by the overlay.
             }
             require(valid) { "Invalid setting value" }
@@ -143,6 +147,8 @@ internal object SettingsBackup {
                 "mlkit_locale_tag" -> text in locales
                 "nemotron_language" -> NemotronLanguages.isValid(text)
                 "preferred_microphone_v1" -> text.matches(Regex("[0-9a-f]{64}"))
+                "transcript_polishing_provider" ->
+                    TranscriptPolishingProvider.entries.any { it.preferenceValue == text }
                 "transcript_polishing_endpoint" -> text.length <= 2048
                 "transcript_polishing_model" -> text.length in 1..128
                 "transcript_polishing_system_prompt" -> text.isNotBlank() && text.length <= 12_000

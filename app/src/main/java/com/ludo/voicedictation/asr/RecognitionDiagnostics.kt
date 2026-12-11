@@ -10,14 +10,16 @@ object RecognitionDiagnostics {
     // Callers must use these exact tokens. Unknown values are replaced, never stored verbatim.
     private val stages = setOf(
         "status", "download", "initialization", "availability", "prepare", "input",
-        "recognition", "completion", "stop", "close", "live", "file"
+        "recognition", "completion", "stop", "close", "live", "file", "prompt"
     )
     private val kinds = setOf(
         "available", "downloadable", "downloading", "unavailable", "unknown_status",
         "failed", "error", "timeout", "not_available", "empty_input", "incomplete",
         "error_response", "download_failed", "other_exception", "started", "ready",
         "final_text", "empty_result", "completed", "success", "cancelled",
-        "sdk_reason_unknown", "cause_present", "cause_absent",
+        "output_length_invalid",
+        "sdk_reason_unknown", "cause_present", "cause_absent", "unsupported_language",
+        "system_prompt_unsupported", "input_too_large",
         "ERROR_TYPE_UNKNOWN", "ERROR_TYPE_INVALID_REQUEST", "ERROR_TYPE_NO_SPEECH_DETECTED",
         "ERROR_TYPE_NETWORK", "ERROR_TYPE_INSUFFICIENT_PERMISSION", "ERROR_TYPE_MIC_BUSY",
         "ERROR_TYPE_AUDIO_BUFFER_OVERFLOW", "ERROR_TYPE_SODA", "ERROR_TYPE_RECOGNIZER_BUSY",

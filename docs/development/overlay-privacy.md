@@ -1,23 +1,39 @@
-# Overlay, focus and privacy
+# Overlay and privacy
 
-## Visibility versus insertion
+## Focus and insertion
 
-`DictationAccessibilityService` reconciles the active application's input focus with accessibility events and, on Android 13+, input-method start/finish callbacks. Those callbacks are an editor-active signal only: do not read editor text, hints, selection, surrounding text or an InputConnection to decide visibility. A focused enabled editable node can show the button even without a session; a noneditable custom editor needs a matching active session and the relevant editor evidence (set-text action or supported class). A matching session alone cannot show the button for a missing or unfocused node. If the primary input-focus lookup is missing or unfocused during a matching live session, a bounded off-main tree search may find a unique focused, enabled, visible editor in the active app window. Accept only complete, unambiguous scans; revalidate the session, window and refreshed node on Main, prefer a genuinely focused primary node, and invalidate fallback evidence on input/session and service lifecycle changes. Use this same revalidated resolver for visibility, editor suppression and insertion; never treat an input session or a cached node alone as authority. A 250 ms maximum grace, measured from the last confirmed focused eligible editor rather than from each missing observation, is allowed only within the same active matching input session and root package/window, with no known competing focused non-IME window. For an unfocused node, it must also be enabled and match the root/session; disabled or focused ineligible nodes get no grace. Reconcile at the original deadline even without another event. Start/restart/finish, window-change events, root/window mismatch, competing windows, screen-off, disable, interruption and teardown invalidate confirmation and cancel the timer; a new session must independently confirm an editor. Finish reconciliation is briefly deferred. A click triggers reevaluation, not proof of an editor. Always-visible mode and existing local/external recording-status rules remain separate from idle focus visibility. Same-package sessions cannot prove which window owns the connection, and stale nodes can cause both false positives and negatives. Providers that hide focus or emit frequent window events may lose grace; Android or apps may hide overlays.
+Accessibility signals determine whether the floating control may be shown; they do
+not authorize insertion. Never read field text, hints, selection or cursor contents
+to decide visibility. Revalidate the focused, enabled editor and its active window
+before showing the control and again before insertion. A session or cached node alone
+is not proof of editor focus.
 
-Visibility is not insertion authority. At local capture start retain only the currently eligible focused input node in `rootInActiveWindow`, including a freshly revalidated tree-search result, never a stale last-focused node. Before delivery refresh it and require it still be the same eligible focused node in the active root window, then recheck before `ACTION_PASTE`. A matching live input session can qualify an enabled focused custom editor; a generic session alone is insufficient. Paste only the transcript, preserving current selection. If no valid original target remains or paste fails, retain/copy the transcript to clipboard with brief feedback, never redirect it to a newly focused field. External IPC and History reprocessing must not use this overlay insertion/clipboard path. Suppress local output on Cancel or lock.
+At local capture start, retain only the eligible focused target. Before inserting,
+verify it is still the same focused node in the same window. Paste only the transcript
+at the current selection. If that target is unavailable or paste fails, use the
+clipboard fallback with feedback while unlocked; never redirect text to a newly
+focused field. External IPC and History output must bypass overlay insertion and
+clipboard delivery.
 
-Use overlay permission only where needed, a non-focusable/non-touch-modal `TYPE_APPLICATION_OVERLAY`, and consistent screen/view coordinate conversion. A short tap starts or finalizes local capture; swipe up opens the microphone panel, swipe down while idle hides the button for the current focused editor, and swipe down or inward during local capture/processing discards or suppresses pending output. A hold of at least one second with haptic unlocks drag rather than selecting another action; entering a swipe target gives separate visual and haptic feedback. Recheck session ownership at dispatch, latch a fired action so release cannot fire again, and never execute on touch CANCEL. Clean gesture/window state on UP, CANCEL, screen-off, service stop and exceptions. Opening a shade is not by itself cancellation. Preserve position pairs atomically on drag completion/cancellation/teardown, not synchronous writes on every MOVE; keep separate orientation positions and leave room for swipe targets. Ignore keyboard insets when clamping so the button can be positioned over the IME; still respect system bars and cutouts. Configuration preview exists only while resumed. External sessions remain owner-controlled.
+## Ownership and lifecycle
 
-Idle hide suppression belongs to the accessibility service and is scoped to the current editor in process memory. Clear it when input finishes, a different editor or non-editor gains input focus, or the active application has no focused node for a short recheck; also clear it on service teardown. A temporary missing node alone is not immediately treated as focus loss. Never use this identity as insertion authority or read editor content for it. Hiding while always-visible mode is enabled disables that setting until the user re-enables it. Some apps expose insufficient or stale identity, so automatic reappearance is not guaranteed; input-session restarts can also end a hide even if a field remains focused.
+Use a non-focusable overlay and keep permission checks, screen lock and service
+lifecycle behavior explicit. Lock, local Cancel and local service teardown suppress
+local output. Focus changes and notification shade events must not take ownership of
+or cancel an external IPC session. Do not equate opening a shade with backgrounding.
 
-The optional live transcript preview is a separate movable, non-focusable overlay for local recording only, with at most two displayed lines. It can expose spoken content to anyone viewing the screen; do not log or persist preview text. Clear it on Stop, Cancel, lock, service shutdown and teardown, and prevent stale callbacks from reopening it. External IPC and History do not display their text in this overlay.
+Keep touch actions distinct: tap controls the local session, hold-and-drag moves the
+button, and swipe actions have separate targets and feedback. Recheck session
+ownership when dispatching a gesture; cancellation must never become an accidental
+restart. Persist positions after drag completion, not on every move.
 
-For microphone selection, label system default as automatic; store a stable identity rather than transient device port, reject ambiguous/disconnected devices, and verify `getRoutedDevice` only after capture and its first buffer. The busy local panel is read-only and displays the actual current route only when verified; before it is known or after capture stops, do not mislabel a preference or stale route as active. Preferred routing is a request, not proof; do not start a recording just to discover the default.
+## Diagnostics and routing
 
-## Opt-in diagnostics
+Diagnostics are opt-in, bounded, process-local and observational. Record state,
+decision reasons and sanitized errors only; never retain transcripts, audio, field
+contents, hints or credentials. Treat package names and provider-supplied metadata as
+potentially sensitive; sharing requires explicit user action.
 
-Keep visibility diagnostics observational, process-local, explicitly enabled and bounded in time and size. Record decision transitions, trigger, relevant focus/session facts (including coarse session/confirmation age and window focus), app-requested/attached view state, insertion outcomes and errors, not field contents, hints, selections or transcripts. Requested/attached visibility does not prove pixels were displayed. Coalesce only adjacent identical decisions with count, time range and trigger totals; explain that intermediate order is lost. Preserve a starting snapshot on clear, and avoid repeated attach failures evicting useful history. Package names and metadata may be sensitive; Android visibility can prevent verification. An `unavailable` package is not proof of absence or mismatch.
-
-When a matching input session is rejected for lack of an eligible editor, diagnostic mode records sanitized event-source and input-type metadata and schedules early and delayed tree observations. Search only the active matching root on a single worker, with node and best-effort elapsed-time bounds; record counts, candidate action flags, lookup before/after, root/lifecycle changes, and incomplete/truncated/error status. One blocked framework call can exceed the elapsed-time budget. These observations do not choose an editor or change visibility or insertion, and querying a provider may itself affect its cache. Never read or log field content, hints, selection or arbitrary provider strings; retained platform node handles can nevertheless contain provider-supplied content internally and must be released when no longer needed. Cancel pending probes and discard results on observed recording-generation or input-lifecycle changes.
-
-Only explicit per-session consent permits syntax-limited provider package-like strings, labeled unverified and potentially sensitive. Capture consent and producer generation together under a lock, and require the same active generation at commit. Stop, restart and clear invalidate in-flight producers; keep expiry token independent of clear so the original deadline still fires. Copy/share only on user action. Test disabled/enabled consent, invalid strings, blocked producers crossing restart/clear and expiry after clear; host stubs cannot establish actual accessibility or device behavior.
+A requested microphone route is not proof of the active route. Report a route only
+after capture confirms it, and do not start a recording merely to discover the
+system default.

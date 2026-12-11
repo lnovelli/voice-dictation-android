@@ -1,21 +1,59 @@
-# Final text, History and polishing
+# Text and History
 
-Settings can be exported to and imported from a user-selected JSON document. The file is unencrypted and may contain private vocabulary, endpoints and prompts. Validate the entire import before writing; separate preference-store commits are not one atomic transaction, so disclose partial-restore failures rather than claiming the original settings are intact. Import leaves History, recordings, model files and system permissions untouched; restarting the activity prevents stale UI state from overwriting restored values.
+## Final text
 
-Android Auto Backup includes app preferences (including transcript history) when enabled by the device; it excludes downloaded models to avoid the cloud quota and excludes History audio via no-backup storage. Android 12+ direct device transfer remains unrestricted apart from no-backup storage. Older Android applies the model exclusion to both modes. Actual cloud backup and restore depend on the device and transport, not just the manifest.
+Keep all recognition paths on the shared final-result pipeline. Evaluate the AI
+minimum-word gate after spelling hints, literal replacements and filler filtering,
+but before number conversion. Final output applies number conversion and filler
+filtering. Keep text-only transforms independent from decoder/model initialization.
+Validate and bound user rules, preserve saved custom prompts, and avoid recursive
+replacement or treating transcript text as instructions.
 
-Trace the shared final-result path for local overlay, external live/file and History before editing. Snapshot text settings at the finalization boundary even when a native recognizer is cached; text-only mappings must not force native model reload. Apply editable default filler removal (`um`, `uhm`, `uh`) only to final text with case-insensitive Unicode whole-word/phrase matching; empty after removal is no-speech, not an empty RESULT. Keep literal replacements distinct from acoustic bias, bounded and validated; escape inputs, resolve longest matches first and perform one nonrecursive pass. The replacement master toggle defaults to enabled for compatibility and disabling it retains the saved rules. Match configured values exactly and preserve user preferences.
+The minimum-word threshold is checked before number conversion. The optional
+ambiguous-number exception can invoke AI polishing below the threshold for qualifying
+numeric phrases or “one” (except “one another”); it still requires AI polishing to be
+enabled. Static conversion is separate and must not infer sums or convert standalone
+“one”.
 
-For polishing gates, evaluate the threshold candidate after spelling/replacements and filler filtering but before number-word conversion. Ordinary spelled-out numbers do not bypass the minimum. The whole word “one” except “one another” and nearby numeric tokens can trigger below-minimum polishing only with the dedicated auto-number option, independently of the master polishing switch. Static conversion is opt-in and leaves standalone “one” unchanged while supporting valid compounds and spoken decimals such as `two point five` → `2.5`; do not add adjacent values blindly (e.g. interpreting a clock expression as an arithmetic sum). Keep saved custom prompts and validate preference bounds, slider ranges and display together.
+## AI polishing
 
-Remote polishing is optional and off by default. Explicitly identify endpoint/model and that system prompt, ordered transcript chunks and vocabulary leave the device as text, never audio. Preserve chunk boundaries as hints rather than sentence boundaries; retain one chunk for unchunked/full-PCM fallback. Treat text and vocabulary as untrusted data, not instructions. Require and validate the app's strict structured response; preserve the ASR text and continue local rules on timeout, HTTP error, malformed/oversized/empty response or schema failure. Strip a leading reasoning section through the first `</think>` even without an opening tag; if that empties the answer, fall back. Do not silently rewrite saved custom prompts. Use bounded requests/timeouts, no redirects, HTTPS off loopback, and never log private input/output. A synthetic connection test verifies connectivity, not schema compliance, prompt efficacy or device-local loopback reachability.
+Polishing is optional. The shared user setting is applied to HTTP and Android GenAI,
+including History retries: temperature ranges from 0.0 to 1.0 in 0.1 steps and
+defaults to 0.0. Lower values reduce variation but do not guarantee identical
+outputs. Valid prompt, endpoint and model edits save automatically; invalid edits
+show errors and retain the last valid value. Availability checks must not silently
+disable the user's saved polishing preference.
 
-History stores bounded, validated original WAV audio against the same live-capture cap, not the smaller completed-file IPC limit. Reprocessing uses the current selected model and text settings in a single streaming session. Preserve original PCM, selected row ID, timestamp and old transcript until a nonblank success; update that row exactly once and bypass generic add-new-history handling. Cancel, blank and failure leave it intact. If polishing is requested, preflight explicit consent identifying endpoint/model, prompt, transcript and vocabulary; snapshot the authorized configuration so later settings cannot redirect it. History results never auto-paste or submit.
+HTTP sends the rendered prompt and transcript text (plus optional vocabulary hints)
+to the configured endpoint; it never sends audio. Require explicit consent before
+History sends text remotely. Permit HTTPS except for loopback-only HTTP, bound
+requests and responses, disable redirects, and never log prompts, transcripts,
+vocabulary, credentials or endpoint details.
 
-History retention is 0–500 in steps of 20 (default 20); legacy limits remain unchanged until explicitly selected. Confirm before trimming existing entries and their audio. Settings import must not install a different limit below the current entry count; direct users to Settings to confirm the reduction. Zero stores no new entries.
+On-device polishing uses ML Kit Language Identification and Prompt API. Check model
+status and `Feature.SYSTEM_PROMPT`; do not download automatically or fall back to
+HTTP. Keep prompt and transcript on-device and do not log detected language.
 
-Each History row displays recording duration in seconds, derived from the validated original WAV header off the UI thread; missing or invalid audio is reported as unavailable, not zero.
+For both providers, substitute `{{RAW_TRANSCRIPT}}` after stripping `<` and `>` from
+ASR input. Keep legacy prompts without the placeholder working by appending a tagged
+transcript. Request cleaned plain text; reject blank or implausibly sized output
+(outside 0.45–1.25 of input code-point length) and preserve the original on errors.
+Treat model output as untrusted text, not structured data.
 
-During History playback, 1x, 1.5x and 2x controls change the active player's speed without restarting it; playback begins at 1x and ends on pause or view teardown. A successful reprocess toast reports monotonic elapsed seconds from starting the retry through completion, excluding confirmation, plus separate optional high-pass and model-processing times. Model time includes model setup, VAD and scheduling but excludes the high-pass; total also includes file loading and any polishing, so the times need not sum to the total. Cancellation and failure do not report a success duration.
+## History and settings
 
-Formerly missing History recordings cannot be recovered from transcripts.
+History keeps the original bounded WAV, row identity and timestamp while a retry
+runs. Reprocessing uses the selected recognizer and a consented snapshot of polishing
+provider/endpoint/model/prompt/vocabulary; later changes must not redirect that
+request. Update the row only after a nonblank success. Cancel or failure preserves
+the old transcript/audio, and History output never auto-pastes or submits.
+Report recognition (including setup, VAD and filtering), polishing and total elapsed
+time using a monotonic clock. Distinguish skipped/off polishing from an attempted
+polish that failed or was rejected and kept the original. Total also includes file
+loading, final text transforms and cleanup.
+
+Keep History retention bounded; reducing it requires confirmation before deleting
+entries and matching audio. Settings import must validate everything before writing
+and must not silently trim History. Settings backups are unencrypted and may contain
+private vocabulary, endpoints and prompts. They exclude History/audio; Android backup
+behavior depends on device transport, while app code excludes saved audio and models.

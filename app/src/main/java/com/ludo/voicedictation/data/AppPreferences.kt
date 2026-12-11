@@ -3,9 +3,11 @@ package com.ludo.voicedictation.data
 import android.content.Context
 import android.content.SharedPreferences
 import com.ludo.voicedictation.asr.NemotronLanguages
+import com.ludo.voicedictation.asr.TranscriptPolishingProvider
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
+import kotlin.math.roundToInt
 
 data class HistoryItem(
     val id: String,
@@ -62,12 +64,15 @@ class AppPreferences(context: Context) {
         private const val KEY_STRING_REPLACEMENT_RULES = "string_replacement_rules"
         private const val KEY_STRING_REPLACEMENT_ENABLED = "string_replacement_enabled"
         private const val KEY_TRANSCRIPT_POLISHING_ENABLED = "transcript_polishing_enabled"
+        private const val KEY_TRANSCRIPT_POLISHING_PROVIDER = "transcript_polishing_provider"
         private const val KEY_TRANSCRIPT_POLISHING_ENDPOINT = "transcript_polishing_endpoint"
         private const val KEY_TRANSCRIPT_POLISHING_MODEL = "transcript_polishing_model"
         private const val KEY_TRANSCRIPT_POLISHING_SYSTEM_PROMPT = "transcript_polishing_system_prompt"
         private const val KEY_STATIC_NUMERIC_CORRECTIONS = "static_numeric_corrections_enabled"
         private const val KEY_POLISHING_MINIMUM_WORDS = "polishing_minimum_words"
         private const val KEY_POLISHING_AUTO_NUMBER_SEQUENCES = "polishing_auto_number_sequences"
+        private const val KEY_TRANSCRIPT_POLISHING_TEMPERATURE_TENTHS =
+            "transcript_polishing_temperature_tenths"
         private const val MAX_TRANSCRIPT_POLISHING_SYSTEM_PROMPT_CHARACTERS = 12_000
         const val DEFAULT_TRANSCRIPT_POLISHING_ENDPOINT = "http://127.0.0.1:11434"
         const val DEFAULT_TRANSCRIPT_POLISHING_MODEL = "default"
@@ -89,6 +94,14 @@ class AppPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_TRANSCRIPT_POLISHING_ENABLED, false)
         set(value) = prefs.edit().putBoolean(KEY_TRANSCRIPT_POLISHING_ENABLED, value).apply()
 
+    var transcriptPolishingProvider: TranscriptPolishingProvider
+        get() = TranscriptPolishingProvider.fromPreference(
+            prefs.getString(KEY_TRANSCRIPT_POLISHING_PROVIDER, null)
+        )
+        set(value) = prefs.edit()
+            .putString(KEY_TRANSCRIPT_POLISHING_PROVIDER, value.preferenceValue)
+            .apply()
+
     var staticNumericCorrectionsEnabled: Boolean
         get() = prefs.getBoolean(KEY_STATIC_NUMERIC_CORRECTIONS, false)
         set(value) = prefs.edit().putBoolean(KEY_STATIC_NUMERIC_CORRECTIONS, value).apply()
@@ -100,6 +113,15 @@ class AppPreferences(context: Context) {
     var transcriptPolishingAutoNumberSequences: Boolean
         get() = prefs.getBoolean(KEY_POLISHING_AUTO_NUMBER_SEQUENCES, false)
         set(value) = prefs.edit().putBoolean(KEY_POLISHING_AUTO_NUMBER_SEQUENCES, value).apply()
+
+    var transcriptPolishingTemperature: Float
+        get() = prefs.getInt(KEY_TRANSCRIPT_POLISHING_TEMPERATURE_TENTHS, 0).coerceIn(0, 10) / 10f
+        set(value) {
+            val tenths = if (value.isFinite()) {
+                (value.coerceIn(0.0f, 1.0f) * 10.0f).roundToInt()
+            } else 0
+            prefs.edit().putInt(KEY_TRANSCRIPT_POLISHING_TEMPERATURE_TENTHS, tenths).apply()
+        }
 
     var transcriptPolishingEndpoint: String
         get() = prefs.getString(KEY_TRANSCRIPT_POLISHING_ENDPOINT, DEFAULT_TRANSCRIPT_POLISHING_ENDPOINT)
