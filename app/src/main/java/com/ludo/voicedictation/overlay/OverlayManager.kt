@@ -6,6 +6,7 @@ import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.content.Context
+import android.content.Intent
 import android.content.ComponentCallbacks
 import android.content.SharedPreferences
 import android.content.res.Configuration
@@ -41,6 +42,7 @@ import com.ludo.voicedictation.accessibility.OverlayDiagnostics
 import com.ludo.voicedictation.asr.SpeechEngine
 import com.ludo.voicedictation.asr.MicrophoneDevices
 import com.ludo.voicedictation.data.AppPreferences
+import com.ludo.voicedictation.ui.MainActivity
 import kotlin.math.abs
 
 class OverlayManager(private val context: Context) {
@@ -98,6 +100,7 @@ class OverlayManager(private val context: Context) {
     private val actionMicrophone = R.id.overlay_action_microphone
     private val actionHide = R.id.overlay_action_hide
     private val actionDiscard = R.id.overlay_action_discard
+    private val actionSettings = R.id.overlay_action_settings
     private val actionMoveUp = R.id.overlay_action_move_up
     private val actionMoveDown = R.id.overlay_action_move_down
     private val actionMoveLeft = R.id.overlay_action_move_left
@@ -528,7 +531,7 @@ class OverlayManager(private val context: Context) {
     private fun horizontalDirectionName() = if (horizontalDirection() == Direction.RIGHT) "right" else "left"
 
     private fun directions(s: GestureSnapshot): Set<Direction> = when (s.owner) {
-        Owner.IDLE -> if (onHideForCurrentEditor != null) setOf(Direction.UP, Direction.DOWN) else setOf(Direction.UP)
+        Owner.IDLE -> if (onHideForCurrentEditor != null) setOf(Direction.UP, Direction.DOWN, horizontalDirection()) else setOf(Direction.UP, horizontalDirection())
         Owner.LOCAL -> setOf(Direction.UP, Direction.DOWN, horizontalDirection())
         else -> emptySet()
     }
@@ -538,7 +541,19 @@ class OverlayManager(private val context: Context) {
         when (direction) {
             Direction.UP -> showMicrophoneChooser(s)
             Direction.DOWN -> if (s.owner == Owner.IDLE) onHideForCurrentEditor?.invoke() else discardLocal()
-            Direction.LEFT, Direction.RIGHT -> discardLocal()
+            Direction.LEFT, Direction.RIGHT -> if (s.owner == Owner.IDLE) openSettings() else discardLocal()
+        }
+    }
+
+    private fun openSettings() {
+        try {
+            context.startActivity(Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra(MainActivity.EXTRA_OPEN_SETTINGS, true)
+            })
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "Could not open settings", e)
+            Toast.makeText(context, "Could not open settings.", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -610,6 +625,13 @@ class OverlayManager(private val context: Context) {
                     canvas.drawCircle(x, iconY, r * 0.10f, paint)
                     canvas.drawLine(x - r * 0.45f, iconY + r * 0.40f,
                         x + r * 0.45f, iconY - r * 0.40f, paint)
+                } else if (owner == Owner.IDLE && direction != Direction.DOWN) {
+                    context.getDrawable(R.drawable.ic_settings)?.mutate()?.let { icon ->
+                        val size = (r * 0.94f).toInt()
+                        icon.setBounds((x - size / 2).toInt(), (iconY - size / 2).toInt(),
+                            (x + size / 2).toInt(), (iconY + size / 2).toInt())
+                        icon.draw(canvas)
+                    }
                 } else {
                     canvas.drawLine(x - r * 0.35f, iconY - r * 0.35f,
                         x + r * 0.35f, iconY + r * 0.35f, paint)
@@ -623,7 +645,7 @@ class OverlayManager(private val context: Context) {
                 val label = when (direction) {
                     Direction.UP -> "MIC"
                     Direction.DOWN -> if (owner == Owner.IDLE) "HIDE" else "DISCARD"
-                    Direction.LEFT, Direction.RIGHT -> "DISCARD"
+                    Direction.LEFT, Direction.RIGHT -> if (owner == Owner.IDLE) "SETTINGS" else "DISCARD"
                 }
                 canvas.drawText(label, x, y + r * 0.52f, paint)
             }
@@ -761,6 +783,8 @@ class OverlayManager(private val context: Context) {
                     if (s.owner == Owner.IDLE) "Choose microphone" else "Show current microphone status"))
                 if (s.owner == Owner.IDLE && Direction.DOWN in directions(s))
                     info.addAction(AccessibilityNodeInfo.AccessibilityAction(actionHide, "Hide for this editor"))
+                if (s.owner == Owner.IDLE)
+                    info.addAction(AccessibilityNodeInfo.AccessibilityAction(actionSettings, "Open settings"))
                 if (s.owner == Owner.LOCAL)
                     info.addAction(AccessibilityNodeInfo.AccessibilityAction(actionDiscard, "Cancel and discard dictation"))
                 info.addAction(AccessibilityNodeInfo.AccessibilityAction(actionMoveUp, "Move button up"))
@@ -774,6 +798,7 @@ class OverlayManager(private val context: Context) {
                 when (action) {
                     actionMicrophone -> if (Direction.UP in directions(s)) dispatchDirection(s, Direction.UP) else return false
                     actionHide -> if (s.owner == Owner.IDLE && Direction.DOWN in directions(s)) dispatchDirection(s, Direction.DOWN) else return false
+                    actionSettings -> if (s.owner == Owner.IDLE) dispatchDirection(s, horizontalDirection()) else return false
                     actionDiscard -> if (s.owner == Owner.LOCAL) dispatchDirection(s, horizontalDirection()) else return false
                     actionMoveUp, actionMoveDown, actionMoveLeft, actionMoveRight -> {
                         val step = (48 * context.resources.displayMetrics.density).toInt().coerceAtLeast(1)
@@ -875,7 +900,7 @@ class OverlayManager(private val context: Context) {
                 chooserPending = false
                 if (!stillValid(s) || microphoneDialog != null || speechEngine.isBusy) return@post
                 if (result.isFailure) {
-                    Toast.makeText(context, "Microphone discovery failed; System default remains available.", Toast.LENGTH_LONG).show()
+                    Toast.makeText(context, "Microphone discovery failed; automatic selection remains available.", Toast.LENGTH_LONG).show()
                 }
                 showIdleMicrophoneChooser(s, result.getOrDefault(emptyList()))
             }
@@ -887,7 +912,7 @@ class OverlayManager(private val context: Context) {
         val selected = prefs.preferredMicrophone
         val selectedIndex = if (selected == null) 0 else choices.indexOfFirst { it.unique && it.key == selected }
             .let { if (it < 0) -1 else it + 1 }
-        val labels = arrayOf("System default (automatic)") + choices.map {
+        val labels = arrayOf("Automatic (Bluetooth LE, then built-in)") + choices.map {
             it.label + if (it.unique) "" else " (indistinguishable; unavailable)"
         }
         val title = "Microphone\nAndroid controls routing; device names may not uniquely identify replacements." +
@@ -901,7 +926,7 @@ class OverlayManager(private val context: Context) {
                 } else if (which == 0) {
                     val saved = prefs.persistPreferredMicrophone(null)
                     dialogInterface.dismiss()
-                    Toast.makeText(context, if (saved) "Microphone: System default (automatic)"
+                    Toast.makeText(context, if (saved) "Microphone: automatic (Bluetooth LE, then built-in); lock off"
                         else "Could not save microphone preference for future sessions.", Toast.LENGTH_LONG).show()
                 } else {
                     val choice = choices[which - 1]
@@ -1051,7 +1076,10 @@ class OverlayManager(private val context: Context) {
             overlayView?.announceForAccessibility("Recording stopped. Transcribing.")
             return
         }
-        if (speechEngine.isProcessing) return
+        if (speechEngine.isProcessing) {
+            Toast.makeText(context, "Dictation is still finishing. Please try again.", Toast.LENGTH_SHORT).show()
+            return
+        }
         if (speechEngine.isRecording) {
             OverlayDiagnostics.record { "dictation stop requested" }
             stopPreview()
@@ -1100,10 +1128,10 @@ class OverlayManager(private val context: Context) {
         val localHints = if (swipes) "Swipe down or ${horizontalDirectionName()} to discard, up for microphone status."
             else "Use accessibility actions for discard and microphone status; swipe targets do not fit."
         val idleHints = if (!swipes && onHideForCurrentEditor != null)
-            "Use accessibility actions for microphone and hide; swipe targets do not fit."
-            else if (!swipes) "Use the microphone accessibility action; swipe targets do not fit."
-            else if (onHideForCurrentEditor != null) "Swipe up for microphone, down to hide."
-            else "Swipe up for microphone."
+            "Use accessibility actions for microphone, settings and hide; swipe targets do not fit."
+            else if (!swipes) "Use accessibility actions for microphone and settings; swipe targets do not fit."
+            else if (onHideForCurrentEditor != null) "Swipe up for microphone, down to hide, ${horizontalDirectionName()} for settings."
+            else "Swipe up for microphone, ${horizontalDirectionName()} for settings."
         val moveHint = " Hold and move to reposition, or use movement actions."
         root.contentDescription = when {
             externalSession && speechEngine.currentStatus == "polishing" -> "Polishing Hermes dictation.$moveHint"

@@ -19,14 +19,21 @@ to export and compile Fluid Speech Pro context binaries.
 ## Features
 
 - Floating dictation button with focused-editor insertion, clipboard fallback,
-  optional live previews and local capture controls.
+  optional live previews and local capture controls. Swipe up to choose a microphone,
+  or inward while idle to open Settings; microphone locking and automatic routing are
+  configured in Settings.
 - Transcript history with saved audio, playback and in-place reprocessing.
 - Optional transcript cleanup, literal replacements, spelling hints and number
   formatting.
 - Optional AI polishing through Android ML Kit GenAI or an OpenAI-compatible endpoint.
-  Temperature is configurable; remote polishing sends text, never audio.
+  Temperature is configurable; remote polishing sends text, never audio. For floating
+  dictation, on-device polishing opens a visible processing screen, then returns to
+  the original app; if its editor cannot be revalidated, the text is copied instead.
+  Failed or rejected polishing keeps the original transcript and displays a warning.
 - Protected Messenger IPC for authenticated integrations; see the
-  [protocol specification](docs/external-dictation.md).
+  [protocol specification](docs/external-dictation.md). Completed PCM files are
+  capped at five minutes in this provider source; older installed providers retain
+  their two-minute cap.
 
 ## Install
 

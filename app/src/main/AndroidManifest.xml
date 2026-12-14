@@ -46,6 +46,13 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".ui.ForegroundPolishingActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=":foreground_polishing"
+            android:theme="@style/Theme.VoiceDictation" />
+
         <service
             android:name=".accessibility.DictationAccessibilityService"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"

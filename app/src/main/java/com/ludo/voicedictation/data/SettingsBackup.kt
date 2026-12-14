@@ -18,7 +18,8 @@ internal object SettingsBackup {
         "service_enabled", "streaming_preview_enabled", "fluid_streaming_enabled", "fluid_high_pass_enabled", "avoid_autofill_overlay_collisions",
         "always_show_overlay", "vocabulary_spelling_enabled", "acoustic_vocabulary_enabled",
         "transcript_removal_enabled", "string_replacement_enabled", "transcript_polishing_enabled",
-        "static_numeric_corrections_enabled", "polishing_auto_number_sequences"
+        "static_numeric_corrections_enabled", "polishing_auto_number_sequences", "microphone_locked",
+        "copy_successful_dictation"
     )
     private val ints = setOf(
         "asr_thread_count", "history_limit", "overlay_opacity", "overlay_scale_percent",

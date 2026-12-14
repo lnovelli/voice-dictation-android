@@ -6,6 +6,11 @@
     <string name="tab_history">History</string>
     <string name="tab_polishing">Polish</string>
     <string name="polishing_enabled_label">Enable AI transcript polishing</string>
+    <string name="polishing_failed_kept_original">AI polishing failed or its result was rejected. Original transcript kept.</string>
+    <string name="polishing_length_rejected">Polishing rejected: too short or too long. Original kept.</string>
+    <string name="polishing_background_blocked">Android blocked AI polishing in the background. Original transcript kept.</string>
+    <string name="polishing_screen_unavailable">Could not open the polishing screen. Original transcript kept.</string>
+    <string name="history_polishing_failure_toast">Polishing failed or was rejected. Unpolished text saved.</string>
     <string name="polishing_privacy_hint">Off by default. With the server option, your saved system prompt, transcript and personal vocabulary are sent as text to the configured endpoint; audio is never sent. 127.0.0.1 refers to this phone. On failure, the original transcript is kept.</string>
     <string name="polishing_local_privacy_hint">The detected language, saved custom prompt and transcript are processed on-device with Android ML Kit GenAI; they are not sent to your HTTP endpoint. Personal vocabulary is not used. On failure, the original transcript is kept.</string>
     <string name="polishing_provider_http">OpenAI-compatible HTTP endpoint</string>
@@ -38,7 +43,7 @@
     <string name="polishing_test_success">Connection successful. The model returned OK.</string>
     <string name="polishing_test">Test connection</string>
     <string name="polishing_prompt_title">Polishing prompt template</string>
-    <string name="polishing_prompt_hint">This template is used with either provider. Use {{RAW_TRANSCRIPT}} where the current transcript should be inserted; older prompts without it get a transcript field appended automatically. Angle brackets are removed from ASR text before insertion, and outputs outside 0.45–1.25× the input length are rejected. Valid edits save automatically. The HTTP connection test uses synthetic text and does not check prompt effectiveness. Maximum 12,000 characters. Restore the built-in prompt at any time.</string>
+    <string name="polishing_prompt_hint">This template is used with either provider. Use {{RAW_TRANSCRIPT}} where the current transcript should be inserted; older prompts without it get a transcript field appended automatically. Angle brackets are removed from ASR text before insertion, and outputs outside 0.30–1.25× the input length are rejected. Valid edits save automatically. The HTTP connection test uses synthetic text and does not check prompt effectiveness. Maximum 12,000 characters. Restore the built-in prompt at any time.</string>
     <string name="polishing_prompt_field_hint">Polishing prompt template</string>
     <string name="polishing_prompt_reset">Restore built-in prompt</string>
     <string name="polishing_prompt_restored">Built-in prompt restored and saved.</string>
@@ -132,6 +137,8 @@
     <string name="avoid_autofill_collision_hint">Temporarily hide the floating button when an autofill popup or another app/system window is over the focused text field.</string>
     <string name="always_show_overlay_title">Keep button visible while unlocked</string>
     <string name="always_show_overlay_hint">Useful when an app does not expose text-field focus. Overrides collision hiding and can show over password or banking screens. Android may still block overlays in apps that explicitly hide them; dictation may then copy to the clipboard if the field is inaccessible.</string>
+    <string name="copy_successful_dictation_title">Also copy inserted dictation</string>
+    <string name="copy_successful_dictation_hint">Off by default. Non-empty or unsupported fields may still use the clipboard for pasting; failures also fall back to copying. Clipboard text may be visible to other apps.</string>
     <string name="overlay_diagnostics_title">Floating button diagnostics</string>
     <string name="overlay_diagnostics_hint">Start, leave the app to reproduce the issue, then return to inspect the timeline. Recording stops after 10 minutes and holds up to 500 entries. Data is in memory only and is lost if the app process dies. App package names may be sensitive and may be unavailable due to Android restrictions; field text and transcripts are not recorded. Copying places the report on the system clipboard, exposing it to apps or wherever you paste it. Android may physically hide the overlay even when the app reports it visible.</string>
     <string name="overlay_diagnostics_recording">Status: recording</string>
@@ -149,6 +156,8 @@
     <string name="overlay_diagnostics_timeline_title">Floating button timeline</string>
     <string name="overlay_diagnostics_copied">Diagnostics copied to clipboard</string>
     <string name="dictation_copied_to_clipboard">Dictation copied to clipboard</string>
+    <string name="dictation_delivery_failed">Could not insert or copy dictation. Check History if enabled.</string>
+    <string name="dictation_optional_copy_failed">Dictation sent to the field, but copying failed.</string>
     <string name="vocabulary_spelling_label">Use custom vocabulary spelling</string>
     <string name="vocabulary_spelling_hint">Post-transcript spelling only: recases or joins/splits spaces when the recognized letters already match. Independent of the experimental acoustic hotword switch in the Vocabulary tab; these hints cannot correct sound-alike recognition.</string>
     <string name="acoustic_vocabulary_title">Nemotron word boosting (experimental)</string>

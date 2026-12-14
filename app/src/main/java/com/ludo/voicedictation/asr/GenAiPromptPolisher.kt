@@ -2,6 +2,7 @@ package com.ludo.voicedictation.asr
 
 import com.google.mlkit.genai.common.FeatureStatus
 import com.google.mlkit.genai.common.DownloadStatus
+import com.google.mlkit.genai.common.GenAiException
 import com.google.mlkit.genai.prompt.Generation
 import com.google.mlkit.genai.prompt.Feature
 import com.google.mlkit.genai.prompt.GenerativeModel
@@ -22,6 +23,10 @@ import kotlinx.coroutines.withContext
 import java.util.Locale
 
 internal class GenAiPromptPolisher {
+    internal data class Result(
+        val text: String?, val backgroundBlocked: Boolean = false, val lengthRejected: Boolean = false
+    )
+
     internal data class Availability(
         val status: Int?,
         val supportsSystemPrompt: Boolean,
@@ -149,29 +154,29 @@ internal class GenAiPromptPolisher {
         transcript: String,
         systemPrompt: String,
         requestedTemperature: Float
-    ): String? = withContext(Dispatchers.IO) {
+    ): Result = withContext(Dispatchers.IO) {
         var model: GenerativeModel? = null
         try {
             if (transcript.isBlank() || !requestedTemperature.isFinite() ||
                 requestedTemperature !in 0.0f..1.0f ||
                 TranscriptPolisher.validateSystemPrompt(systemPrompt) != null) {
                 RecognitionDiagnostics.record("prompt", "invalid_input")
-                return@withContext null
+                return@withContext Result(null)
             }
             val promptTranscript = TranscriptPolisher.sanitizeTranscriptForPrompt(transcript)
             if (promptTranscript.isBlank()) {
                 RecognitionDiagnostics.record("prompt", "invalid_input")
-                return@withContext null
+                return@withContext Result(null)
             }
 
             val activeModel = Generation.getClient()
             model = activeModel
             val status = activeModel.checkStatus()
             recordStatus(status)
-            if (status != FeatureStatus.AVAILABLE) return@withContext null
+            if (status != FeatureStatus.AVAILABLE) return@withContext Result(null)
             if (!activeModel.getAvailableFeatures().contains(Feature.SYSTEM_PROMPT)) {
                 RecognitionDiagnostics.record("prompt", "system_prompt_unsupported")
-                return@withContext null
+                return@withContext Result(null)
             }
 
             currentCoroutineContext().ensureActive()
@@ -187,7 +192,7 @@ internal class GenAiPromptPolisher {
             val languageTag = normalizeLanguageCode(detectedCode)
             if (languageTag == null) {
                 RecognitionDiagnostics.record("prompt", "unsupported_language")
-                return@withContext null
+                return@withContext Result(null)
             }
             val languageName = Locale.forLanguageTag(languageTag)
                 .getDisplayLanguage(Locale.ENGLISH)
@@ -203,7 +208,7 @@ internal class GenAiPromptPolisher {
             val tokenLimit = activeModel.getTokenLimit()
             if (tokenLimit <= MAX_OUTPUT_TOKENS) {
                 RecognitionDiagnostics.record("prompt", "input_too_large")
-                return@withContext null
+                return@withContext Result(null)
             }
 
             val pending = requestWindows(promptTranscript).toMutableList()
@@ -233,12 +238,12 @@ internal class GenAiPromptPolisher {
                     val codePoints = window.codePointCount(0, window.length)
                     if (codePoints <= MIN_WINDOW_CODE_POINTS) {
                         RecognitionDiagnostics.record("prompt", "input_too_large")
-                        return@withContext null
+                        return@withContext Result(null)
                     }
                     val smaller = requestWindows(window, maxOf(MIN_WINDOW_CODE_POINTS, codePoints / 2))
                     if (smaller.size < 2) {
                         RecognitionDiagnostics.record("prompt", "input_too_large")
-                        return@withContext null
+                        return@withContext Result(null)
                     }
                     pending.removeAt(index)
                     pending.addAll(index, smaller)
@@ -247,30 +252,30 @@ internal class GenAiPromptPolisher {
 
                 val response = activeModel.generateContent(request)
                 val suggestion = response.candidates.firstOrNull()?.text?.trim()
-                    ?.takeIf(String::isNotEmpty)
                     ?: run {
                         RecognitionDiagnostics.record("prompt", "empty_result")
-                        return@withContext null
+                        return@withContext Result(null)
                     }
                 if (!TranscriptPolisher.hasSanePolishedLength(input, suggestion)) {
                     RecognitionDiagnostics.record("prompt", "output_length_invalid")
-                    return@withContext null
+                    return@withContext Result(null, lengthRejected = true)
                 }
                 polished.append(leading).append(suggestion).append(trailing)
                 index++
             }
 
-            polished.toString().takeIf(String::isNotBlank).also {
+            Result(polished.toString().takeIf(String::isNotBlank).also {
                 RecognitionDiagnostics.record(
                     "prompt",
                     if (it == null) "empty_result" else "success"
                 )
-            }
+            })
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             RecognitionDiagnostics.recordFailure("prompt", e)
-            null
+            val code = (e as? GenAiException)?.errorCode
+            Result(null, code == GenAiException.ErrorCode.BACKGROUND_USE_BLOCKED)
         } finally {
             try {
                 model?.close()

@@ -296,7 +296,11 @@ class HistoryFragment : Fragment() {
                 updated -> {
                     val format = NumberFormat.getNumberInstance().apply { maximumFractionDigits = 3 }
                     val total = format.format(elapsedMillis / 1000.0)
-                    if (timings == null) getString(R.string.history_audio_reprocess_done, total)
+                    if (timings?.polishingLengthRejected == true) {
+                        null // The engine already displayed the specific length warning.
+                    } else if (timings?.polishingOutcome == SpeechEngine.PolishingOutcome.ORIGINAL_KEPT) {
+                        getString(R.string.history_polishing_failure_toast)
+                    } else if (timings == null) getString(R.string.history_audio_reprocess_done, total)
                     else {
                         val polishingSeconds = timings.polishingNanos?.let {
                             format.format(it / 1_000_000_000.0)

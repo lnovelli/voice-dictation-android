@@ -18,7 +18,9 @@ the initiating UID, session ID and callback Binder. Callback failure, death, unb
 timeout or cancellation suppresses output.
 
 The [external dictation specification](../external-dictation.md) is the canonical
-wire contract. Before changing it, reconcile `AndroidManifest.xml`,
-`DictationControlService.kt` and `SpeechEngine.kt`, then coordinate the change with
-the actual client. Device-level Binder identity and permission propagation require
-Android verification.
+wire contract. Completed-file input is raw mono PCM16LE at 16 kHz and is bounded to
+300 seconds (9,600,000 bytes); conversion can additionally retain a 19.2 MB float
+representation before model-specific state is considered. Before changing the
+contract, reconcile `AndroidManifest.xml`, `DictationControlService.kt` and
+`SpeechEngine.kt`, then coordinate the change with the actual client. Device-level
+Binder identity and permission propagation require Android verification.

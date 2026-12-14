@@ -1,6 +1,7 @@
 package com.ludo.voicedictation.ui
 
 import android.os.Bundle
+import android.content.Intent
 import androidx.appcompat.app.AppCompatActivity
 import androidx.fragment.app.Fragment
 import androidx.viewpager2.adapter.FragmentStateAdapter
@@ -9,6 +10,10 @@ import com.ludo.voicedictation.R
 import com.ludo.voicedictation.databinding.ActivityMainBinding
 
 class MainActivity : AppCompatActivity() {
+
+    companion object {
+        const val EXTRA_OPEN_SETTINGS = "com.ludo.voicedictation.OPEN_SETTINGS"
+    }
 
     private lateinit var binding: ActivityMainBinding
 
@@ -19,6 +24,24 @@ class MainActivity : AppCompatActivity() {
 
         setSupportActionBar(binding.toolbar)
         setupViewPager()
+    }
+
+    override fun onPostCreate(savedInstanceState: Bundle?) {
+        super.onPostCreate(savedInstanceState)
+        openSettingsIfRequested(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        openSettingsIfRequested(intent)
+    }
+
+    private fun openSettingsIfRequested(intent: Intent) {
+        if (intent.getBooleanExtra(EXTRA_OPEN_SETTINGS, false)) {
+            binding.viewPager.setCurrentItem(0, false)
+            intent.removeExtra(EXTRA_OPEN_SETTINGS)
+        }
     }
 
     private fun setupViewPager() {

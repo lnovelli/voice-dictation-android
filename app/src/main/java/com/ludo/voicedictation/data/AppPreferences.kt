@@ -41,11 +41,13 @@ class AppPreferences(context: Context) {
         private const val KEY_FLUID_HIGH_PASS = "fluid_high_pass_enabled"
         private const val KEY_ASR_THREAD_COUNT = "asr_thread_count"
         private const val KEY_PREFERRED_MICROPHONE = "preferred_microphone_v1"
+        private const val KEY_MICROPHONE_LOCKED = "microphone_locked"
         private const val KEY_HISTORY_LIMIT = "history_limit"
         private const val KEY_OVERLAY_OPACITY = "overlay_opacity"
         private const val KEY_OVERLAY_SCALE = "overlay_scale_percent"
         private const val KEY_AVOID_AUTOFILL_OVERLAY_COLLISIONS = "avoid_autofill_overlay_collisions"
         private const val KEY_ALWAYS_SHOW_OVERLAY = "always_show_overlay"
+        private const val KEY_COPY_SUCCESSFUL_DICTATION = "copy_successful_dictation"
         private const val KEY_VOCABULARY_SPELLING = "vocabulary_spelling_enabled"
         private const val KEY_ACOUSTIC_VOCABULARY_ENABLED = "acoustic_vocabulary_enabled"
         private const val KEY_ACOUSTIC_MAX_ACTIVE_PATHS = "acoustic_max_active_paths"
@@ -200,17 +202,21 @@ class AppPreferences(context: Context) {
         set(value) = prefs.edit().putInt(KEY_ASR_THREAD_COUNT, value.coerceIn(2, 4)).apply()
 
 
-    /** Null means Android's automatic input routing. The key contains no raw device address. */
+    /** Null chooses Bluetooth LE first, then built-in. The key contains no raw address. */
     val preferredMicrophone: String?
         get() = prefs.getString(KEY_PREFERRED_MICROPHONE, null)
 
     fun persistPreferredMicrophone(value: String?): Boolean {
         val editor = prefs.edit()
-        if (value == null) editor.remove(KEY_PREFERRED_MICROPHONE)
+        if (value == null) editor.remove(KEY_PREFERRED_MICROPHONE).putBoolean(KEY_MICROPHONE_LOCKED, false)
         else editor.putString(KEY_PREFERRED_MICROPHONE, value)
         return editor.commit()
     }
 
+
+    var microphoneLocked: Boolean
+        get() = prefs.getBoolean(KEY_MICROPHONE_LOCKED, false) && preferredMicrophone != null
+        set(value) { prefs.edit().putBoolean(KEY_MICROPHONE_LOCKED, value && preferredMicrophone != null).apply() }
 
     var historyLimit: Int
         get() = prefs.getInt(KEY_HISTORY_LIMIT, 20)
@@ -233,6 +239,11 @@ class AppPreferences(context: Context) {
     var alwaysShowOverlay: Boolean
         get() = prefs.getBoolean(KEY_ALWAYS_SHOW_OVERLAY, false)
         set(value) = prefs.edit().putBoolean(KEY_ALWAYS_SHOW_OVERLAY, value).apply()
+
+    /** Copy local dictation even when the editor accepts direct insertion. */
+    var copySuccessfulDictation: Boolean
+        get() = prefs.getBoolean(KEY_COPY_SUCCESSFUL_DICTATION, false)
+        set(value) = prefs.edit().putBoolean(KEY_COPY_SUCCESSFUL_DICTATION, value).apply()
 
     /** Read a complete orientation-specific pair, migrating a legacy position into the first mode opened. */
     fun savedOverlayPosition(isLandscape: Boolean): Pair<Int, Int>? {

@@ -2,6 +2,7 @@ package com.ludo.voicedictation.asr
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -57,10 +58,26 @@ class TranscriptPolisherTest {
         assertTrue(TranscriptPolisher.hasSanePolishedLength("1234567890", "1234567"))
         assertTrue(TranscriptPolisher.hasSanePolishedLength("1234567890", "123456789012"))
         assertTrue(TranscriptPolisher.hasSanePolishedLength("1234567890", "12345"))
-        assertFalse(TranscriptPolisher.hasSanePolishedLength("1234567890", "1234"))
+        assertTrue(TranscriptPolisher.hasSanePolishedLength("1234567890", "1234"))
+        assertTrue(TranscriptPolisher.hasSanePolishedLength("1234567890", "123"))
+        assertFalse(TranscriptPolisher.hasSanePolishedLength("1234567890", "12"))
         assertFalse(TranscriptPolisher.hasSanePolishedLength("1234567890", "1234567890123"))
         assertTrue(TranscriptPolisher.hasSanePolishedLength("😀".repeat(10), "x".repeat(7)))
         assertTrue(TranscriptPolisher.hasSanePolishedLength("😀".repeat(20), "x".repeat(9)))
-        assertFalse(TranscriptPolisher.hasSanePolishedLength("😀".repeat(20), "x".repeat(8)))
+        assertTrue(TranscriptPolisher.hasSanePolishedLength("😀".repeat(20), "x".repeat(6)))
+        assertFalse(TranscriptPolisher.hasSanePolishedLength("😀".repeat(20), "x".repeat(5)))
+        assertTrue(TranscriptPolisher.hasSanePolishedLength("😀".repeat(20), "x".repeat(25)))
+        assertFalse(TranscriptPolisher.hasSanePolishedLength("😀".repeat(20), "x".repeat(26)))
+        assertFalse(TranscriptPolisher.hasSanePolishedLength("1234567890", ""))
+    }
+
+    @Test fun httpLengthFailuresAreMarkedForUserFeedback() {
+        assertEquals("123", polisher.parsePolishedTranscript("123", "1234567890"))
+        for (result in listOf("12", "1234567890123", "")) {
+            val error = assertThrows(TranscriptPolisher.PolisherException::class.java) {
+                polisher.parsePolishedTranscript(result, "1234567890")
+            }
+            assertTrue(error.lengthRejected)
+        }
     }
 }

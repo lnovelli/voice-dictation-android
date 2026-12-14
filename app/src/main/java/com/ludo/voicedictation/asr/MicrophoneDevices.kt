@@ -48,4 +48,11 @@ internal object MicrophoneDevices {
         }
         return matches.single().device
     }
+
+    /** Stable ordering for multiple eligible devices; do not select indistinguishable ports. */
+    fun automatic(context: Context): AudioDeviceInfo? {
+        val choices = available(context).filter { it.unique }.sortedBy { it.key }
+        return (choices.firstOrNull { it.device.type == AudioDeviceInfo.TYPE_BLE_HEADSET }
+            ?: choices.firstOrNull { it.device.type == AudioDeviceInfo.TYPE_BUILTIN_MIC })?.device
+    }
 }

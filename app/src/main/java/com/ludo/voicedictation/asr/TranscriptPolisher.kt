@@ -33,6 +33,8 @@ enum class TranscriptPolishingProvider(val preferenceValue: String) {
     }
 }
 
+internal data class TranscriptPolishingResult(val text: String?, val lengthRejected: Boolean = false)
+
 /** OpenAI-compatible, non-streaming chat-completions client for final transcript polishing. */
 class TranscriptPolisher {
     companion object {
@@ -95,7 +97,9 @@ Cleaned:"""
             val inputLength = input.trim().codePointCount(0, input.trim().length)
             val outputLength = output.trim().codePointCount(0, output.trim().length)
             if (inputLength == 0) return false
-            return outputLength >= inputLength * 0.45 && outputLength <= inputLength * 1.25
+            // Self-corrections and repeated phrases can legitimately remove most of an utterance.
+            return outputLength.toLong() * 10 >= inputLength.toLong() * 3 &&
+                outputLength.toLong() * 4 <= inputLength.toLong() * 5
         }
 
         /** Returns an error message, or null when the endpoint is valid. */
@@ -135,8 +139,8 @@ Cleaned:"""
         }
     }
 
-    /** Returns polished text on success; null means the caller must preserve the input. */
-    suspend fun polish(
+    /** A null text preserves the input; lengthRejected identifies a failed length check. */
+    internal suspend fun polish(
         baseUrl: String,
         model: String,
         vocabulary: Collection<String>,
@@ -144,7 +148,7 @@ Cleaned:"""
         systemPrompt: String = SYSTEM_PROMPT,
         chunks: List<String>? = null,
         temperature: Double = 0.0
-    ): String? =
+    ): TranscriptPolishingResult =
         withContext(Dispatchers.IO) {
             try {
                 requireValidConfiguration(baseUrl, model)
@@ -182,13 +186,13 @@ Cleaned:"""
                 val response = requestChatCompletion(
                     baseUrl, model, POLISHING_CONTRACT, userContent, temperature
                 )
-                parsePolishedTranscript(response, promptTranscript)
+                TranscriptPolishingResult(parsePolishedTranscript(response, promptTranscript))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 // Never log transcript, vocabulary, response content, or endpoint details.
                 Log.w("TranscriptPolisher", "Polishing failed; original transcript will be kept (${e.javaClass.simpleName}).")
-                null
+                TranscriptPolishingResult(null, (e as? PolisherException)?.lengthRejected == true)
             }
         }
 
@@ -224,14 +228,14 @@ Cleaned:"""
 
     internal fun parsePolishedTranscript(content: String, inputTranscript: String): String {
         val result = stripThinkingPrefix(content).trim()
-        if (result.length > MAX_TRANSCRIPT_CHARACTERS) {
-            throw PolisherException("The server returned an oversized transcript.")
-        }
         if (result.isBlank()) {
-            throw PolisherException("The server returned an empty transcript.")
+            throw PolisherException("The server returned an empty transcript.", lengthRejected = true)
         }
         if (!hasSanePolishedLength(inputTranscript, result)) {
-            throw PolisherException("The server returned an implausibly short or long transcript.")
+            throw PolisherException("The server returned an implausibly short or long transcript.", lengthRejected = true)
+        }
+        if (result.length > MAX_TRANSCRIPT_CHARACTERS) {
+            throw PolisherException("The server returned an oversized transcript.")
         }
         return result
     }
@@ -285,7 +289,7 @@ Cleaned:"""
                 throw PolisherException("The server returned an incomplete transcript; the original was kept.")
             }
             val content = choice.optJSONObject("message")?.opt("content") as? String
-            return content?.takeIf { it.isNotBlank() }
+            return content
                 ?: throw PolisherException("The server response did not contain message text.")
         } finally {
             connection.disconnect()
@@ -316,5 +320,5 @@ Cleaned:"""
         return output.toByteArray()
     }
 
-    private class PolisherException(message: String) : IOException(message)
+    internal class PolisherException(message: String, val lengthRejected: Boolean = false) : IOException(message)
 }

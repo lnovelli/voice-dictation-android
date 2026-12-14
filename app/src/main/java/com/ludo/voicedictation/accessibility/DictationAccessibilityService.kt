@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.PowerManager
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -16,6 +17,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.util.Log
+import android.text.InputType
 import android.widget.Toast
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -744,44 +746,88 @@ class DictationAccessibilityService : AccessibilityService() {
             return
         }
         val targetNode = sessionTargetNode
-        if (targetNode == null || !isOriginalTargetFocused(targetNode)) {
-            val copied = copyToClipboard(text)
-            OverlayDiagnostics.record { "Delivery: clipboard fallback — ${if (targetNode == null) "no captured target" else "original target no longer focused"}; copy=${if (copied) "accepted" else "failed"}" }
-            if (copied) showCopiedToast()
-            sessionTargetNode = null
-            return
-        }
-
+        var copied = false
         try {
-            // Let the editor perform a real paste at its current cursor or selection.
-            // Rebuilding node.text would lose editor state, mishandle placeholders, and
-            // could append to the wrong position. No automatic whitespace is added.
-            if (!copyToClipboard(text)) {
-                OverlayDiagnostics.record { "paste skipped reason=clipboard failure" }
+            if (targetNode == null || !isOriginalTargetFocused(targetNode)) {
+                copyFallback(text, "no focused original target")
                 return
             }
-            // The retained node is not permission to modify a previously focused field.
-            // Re-check immediately before paste; leave the transcript on the clipboard
-            // if focus moved or the editor refuses the paste action.
-            if (!isOriginalTargetFocused(targetNode)) {
+
+            // ACTION_SET_TEXT replaces the whole field. Use it only when the editor
+            // positively reports an empty non-password field and cursor at zero; never
+            // reconstruct existing text, formatting or a selection from accessibility data.
+            if (canSetEmptyEditorText(targetNode, text)) {
+                if (!isOriginalTargetFocused(targetNode) || !canSetEmptyEditorText(targetNode, text)) {
+                    copyFallback(text, "original target changed")
+                    return
+                }
+                val args = Bundle().apply {
+                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+                }
+                if (!prefs.serviceEnabled || !isScreenUsable()) return
+                if (targetNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+                    OverlayDiagnostics.record { "set-text action=accepted by target (delivery not independently verified)" }
+                    if (prefs.copySuccessfulDictation && prefs.serviceEnabled && isScreenUsable()) {
+                        copied = copyToClipboard(text)
+                        OverlayDiagnostics.record { "optional copy=${if (copied) "accepted" else "failed"}" }
+                        if (!copied) Toast.makeText(this, R.string.dictation_optional_copy_failed, Toast.LENGTH_LONG).show()
+                    }
+                } else {
+                    // A provider can mutate despite returning false; do not retry insertion.
+                    copyFallback(text, "set-text rejected")
+                }
+                return
+            }
+
+            // For editors where replacing the whole text is unsafe, preserve the editor's
+            // own insertion/selection behavior using the existing clipboard paste path.
+            if (!prefs.serviceEnabled || !isScreenUsable()) return
+            copied = copyToClipboard(text)
+            if (!copied) {
+                OverlayDiagnostics.record { "paste skipped reason=clipboard failure" }
+                showDeliveryFailedToast()
+            } else if (!prefs.serviceEnabled || !isScreenUsable()) {
+                OverlayDiagnostics.record { "paste skipped reason=disabled or locked" }
+            } else if (!isOriginalTargetFocused(targetNode)) {
                 OverlayDiagnostics.record { "paste skipped reason=original target no longer focused; clipboard retained" }
-                Log.w(TAG, "Paste unavailable; transcript remains on clipboard")
                 showCopiedToast()
             } else if (!targetNode.performAction(AccessibilityNodeInfo.ACTION_PASTE)) {
                 OverlayDiagnostics.record { "paste action=rejected; clipboard retained" }
-                Log.w(TAG, "Paste unavailable; transcript remains on clipboard")
                 showCopiedToast()
             } else {
                 OverlayDiagnostics.record { "paste action=accepted by target (delivery not independently verified)" }
             }
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to insert text: ${e.message}", e)
-            val copied = copyToClipboard(text)
-            OverlayDiagnostics.record { "Delivery: clipboard fallback — paste exception; copy=${if (copied) "accepted" else "failed"}" }
-            if (copied) showCopiedToast()
+        } catch (_: Exception) {
+            // Insertion may have happened even if the provider threw; do not retry it.
+            OverlayDiagnostics.record { "delivery exception; insertion outcome unknown" }
+            if (prefs.serviceEnabled && isScreenUsable()) {
+                if (copied) showCopiedToast() else copyFallback(text, "delivery exception")
+            }
         } finally {
             sessionTargetNode = null
         }
+    }
+
+    private fun canSetEmptyEditorText(node: AccessibilityNodeInfo, text: String): Boolean {
+        val klass = node.inputType and InputType.TYPE_MASK_CLASS
+        val variation = node.inputType and InputType.TYPE_MASK_VARIATION
+        val password = node.isPassword ||
+            (klass == InputType.TYPE_CLASS_TEXT && variation in setOf(
+                InputType.TYPE_TEXT_VARIATION_PASSWORD, InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
+                InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD)) ||
+            (klass == InputType.TYPE_CLASS_NUMBER && variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD)
+        val empty = node.isShowingHintText || node.text?.isEmpty() == true
+        return !password && node.isEditable && empty &&
+            node.textSelectionStart == 0 && node.textSelectionEnd == 0 &&
+            (node.maxTextLength < 0 || text.length <= node.maxTextLength) &&
+            node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SET_TEXT }
+    }
+
+    private fun copyFallback(text: String, reason: String) {
+        if (!prefs.serviceEnabled || !isScreenUsable()) return
+        val copied = copyToClipboard(text)
+        OverlayDiagnostics.record { "clipboard fallback reason=$reason copy=${if (copied) "accepted" else "failed"}" }
+        if (copied) showCopiedToast() else showDeliveryFailedToast()
     }
 
     private fun isOriginalTargetFocused(target: AccessibilityNodeInfo): Boolean {
@@ -792,20 +838,30 @@ class DictationAccessibilityService : AccessibilityService() {
         return isInsertionEditor(active) && active == target
     }
 
+    /** Does not inspect editor content; actual insertion repeats all checks. */
+    internal fun isCapturedTargetReady(): Boolean {
+        val target = sessionTargetNode ?: return true // No captured target: use clipboard fallback.
+        return runCatching { isScreenUsable() && isOriginalTargetFocused(target) }.getOrDefault(false)
+    }
+
     private fun copyToClipboard(text: String): Boolean {
         return try {
             val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             val clip = ClipData.newPlainText("Dictated Text", text)
             clipboard.setPrimaryClip(clip)
             true
-        } catch (e: Exception) {
-            Log.e(TAG, "Clipboard copy error: ${e.message}")
+        } catch (_: Exception) {
+            Log.e(TAG, "Clipboard copy error")
             false
         }
     }
 
     private fun showCopiedToast() {
         Toast.makeText(this, R.string.dictation_copied_to_clipboard, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun showDeliveryFailedToast() {
+        Toast.makeText(this, R.string.dictation_delivery_failed, Toast.LENGTH_LONG).show()
     }
 
     override fun onInterrupt() {

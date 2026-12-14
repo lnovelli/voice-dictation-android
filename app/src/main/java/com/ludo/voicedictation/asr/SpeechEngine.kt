@@ -20,11 +20,14 @@ import android.util.Log
 import android.widget.Toast
 import androidx.core.content.ContextCompat
 import com.k2fsa.sherpa.onnx.*
+import com.ludo.voicedictation.R
+import com.ludo.voicedictation.accessibility.DictationAccessibilityService
 import com.ludo.voicedictation.data.AppPreferences
 import com.ludo.voicedictation.data.HistoryAudioStore
 import com.ludo.voicedictation.data.RecordingLimits
 import com.ludo.voicedictation.model.ModelInfo
 import com.ludo.voicedictation.model.ModelManager
+import com.ludo.voicedictation.ui.ForegroundPolishingBridge
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.sync.Mutex
@@ -38,7 +41,7 @@ class SpeechEngine private constructor(private val context: Context) {
     companion object {
         private const val TAG = "SpeechEngine"
         private const val SAMPLE_RATE = RecordingLimits.SAMPLE_RATE
-        private const val MAX_FILE_BYTES = 3_840_000L // Completed-file IPC input is limited to 120 seconds.
+        private const val MAX_FILE_BYTES = 9_600_000L // Completed-file IPC input is limited to 300 seconds.
         private const val MAX_REMOTE_PCM_BYTES = 9_600_000L // Five minutes of PCM16.
         // Never truncate an interim hypothesis: omit it if it cannot fit this IPC bound.
         private const val MAX_REMOTE_PREVIEW_CHARS = 4096
@@ -57,12 +60,15 @@ class SpeechEngine private constructor(private val context: Context) {
         private const val NEMOTRON_TAIL_PADDING_SAMPLES = SAMPLE_RATE * 128 / 100
         private const val MAX_LIVE_SAMPLES = RecordingLimits.MAX_LIVE_SAMPLES // 10 minutes of mono PCM16 capture.
         private const val STOP_DRAIN_TIMEOUT_MS = 200L
+        private const val MICROPHONE_ROUTE_SETTLE_MS = 3000L
         private val HOTWORD_PATTERN = Regex("""^[\p{L}\p{M}\p{N}]+(?:[- '’][\p{L}\p{M}\p{N}]+)*$""")
         @Volatile private var instance: SpeechEngine? = null
         fun getInstance(context: Context): SpeechEngine = instance ?: synchronized(this) {
             instance ?: SpeechEngine(context.applicationContext).also { instance = it }
         }
     }
+
+    private class MicrophoneException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
     /** All control methods and listener callbacks run on the main thread. */
     interface ExternalListener {
@@ -80,7 +86,8 @@ class SpeechEngine private constructor(private val context: Context) {
     data class HistoryTimings(
         val recognitionNanos: Long,
         val polishingNanos: Long?,
-        val polishingOutcome: PolishingOutcome
+        val polishingOutcome: PolishingOutcome,
+        val polishingLengthRejected: Boolean = false
     )
 
     private class Session(
@@ -93,6 +100,7 @@ class SpeechEngine private constructor(private val context: Context) {
         val historyPolishingConfiguration: TranscriptPolishingConfiguration? = null
     ) {
         var preferredMicrophone: String? = null
+        var microphoneLocked = false
         var nemotronLanguage: String = NemotronLanguages.AUTO
         lateinit var decoderConfig: DecoderConfig
         var advancedLocale: Locale? = null
@@ -101,6 +109,7 @@ class SpeechEngine private constructor(private val context: Context) {
         var historyRecognitionNanos: Long? = null
         var polishingNanos: Long? = null
         var polishingOutcome = PolishingOutcome.DISABLED
+        var polishingLengthRejected = false
         // Accessed only on the main thread.
         var publishedPreview = ""
         @Volatile var advancedJob: Job? = null
@@ -270,13 +279,22 @@ class SpeechEngine private constructor(private val context: Context) {
 
     private fun startSession(current: Session): Boolean {
         check(Looper.myLooper() == Looper.getMainLooper())
-        if (!prefs.serviceEnabled || isBusy) return false
+        if (!prefs.serviceEnabled || isBusy) {
+            if (current.listener == null) {
+                val message = if (isBusy) "Dictation is still finishing. Please try again." else "Dictation service is disabled."
+                onError?.invoke(message) ?: Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+            }
+            return false
+        }
         val hasCompletedAudio = (current.audioFile != null && !current.remotePcm) || current.historyAudioInputFileName != null
         if (current.historyAudioInputFileName != null &&
             HistoryAudioStore.find(context, current.historyAudioInputFileName) == null) return false
         if (!hasCompletedAudio && !current.remotePcm &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            if (current.listener == null) onError?.invoke("Grant microphone permission in Settings before dictating.")
+            if (current.listener == null) {
+                val message = "Grant microphone permission in Settings before dictating."
+                onError?.invoke(message) ?: Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+            }
             return false
         }
         val hotwords = if (prefs.acousticVocabularyEnabled) prefs.getVocabulary().asSequence()
@@ -301,10 +319,13 @@ class SpeechEngine private constructor(private val context: Context) {
             hotwordsScore = prefs.acousticHotwordsScore
         )
         current.preferredMicrophone = prefs.preferredMicrophone
+        current.microphoneLocked = prefs.microphoneLocked
         current.nemotronLanguage = prefs.nemotronLanguage
         current.fluidHighPassEnabled = prefs.fluidHighPassEnabled &&
             (current.decoderConfig.model.id == ModelInfo.FLUID_SPEECH_PRO.id || isFluidQnn(current.decoderConfig.model)) &&
             current.advancedLocale == null
+        // Completed audio has no Stop event; freeze final settings when it starts.
+        if (hasCompletedAudio) snapshotFinalizationSettings(current)
         session = current
         // Keep the control active during mic startup, but expose a distinct not-yet-recording state.
         setState(!hasCompletedAudio, true, if (hasCompletedAudio) "loading" else "starting")
@@ -353,16 +374,14 @@ class SpeechEngine private constructor(private val context: Context) {
                         val historyRecognitionStart = if (current.historyAudioInputFileName != null)
                             SystemClock.elapsedRealtimeNanos() else null
                         current.text = if (current.advancedLocale != null) {
-                            snapshotFinalizationSettings(current)
                             decodeAdvanced(completedSamples, current)
                         } else if (!current.decoderConfig.model.streaming) {
-                            snapshotFinalizationSettings(current)
                             decodeFluid(completedSamples, current)
                         } else {
                             withContext(Dispatchers.Default) {
                                 nativeLock.withLock {
                                     if (current.cancelled || !prefs.serviceEnabled) return@withLock ""
-                                    initializeEngine(current.decoderConfig)
+                                    initializeEngine(current.decoderConfig, deferTranscriptTransforms = true)
                                     if (current.cancelled || !prefs.serviceEnabled) return@withLock ""
                                     withContext(Dispatchers.Main) {
                                         if (!current.cancelled) setState(false, true, "processing")
@@ -421,9 +440,11 @@ class SpeechEngine private constructor(private val context: Context) {
                         if (!current.cancelled && polishingAllowed && shouldPolish && polishingConfiguration != null) {
                             setState(false, true, "polishing")
                             val polishingStart = SystemClock.elapsedRealtimeNanos()
+                            var backgroundBlocked = false
+                            var foregroundUnavailable = false
                             val polishedText = when (polishingConfiguration.provider) {
-                                TranscriptPolishingProvider.HTTP_ENDPOINT ->
-                                    transcriptPolisher.polish(
+                                TranscriptPolishingProvider.HTTP_ENDPOINT -> {
+                                    val result = transcriptPolisher.polish(
                                         baseUrl = polishingConfiguration.baseUrl,
                                         model = polishingConfiguration.model,
                                         vocabulary = polishingConfiguration.vocabulary,
@@ -432,15 +453,55 @@ class SpeechEngine private constructor(private val context: Context) {
                                         chunks = null,
                                         temperature = polishingConfiguration.temperature.toDouble()
                                     )
-                                TranscriptPolishingProvider.ANDROID_GENAI ->
-                                    genAiPromptPolisher.polish(
-                                        transcript = originalText,
-                                        systemPrompt = polishingConfiguration.systemPrompt,
-                                        requestedTemperature = polishingConfiguration.temperature
-                                    )
+                                    current.polishingLengthRejected = result.lengthRejected
+                                    result.text
+                                }
+                                TranscriptPolishingProvider.ANDROID_GENAI -> {
+                                    // Local floating dictation needs a visible activity: AICore may
+                                    // refuse inference from an overlay or foreground service alone.
+                                    val needsScreen = current.owner == null
+                                    val screen = if (needsScreen) ForegroundPolishingBridge.open(context) else null
+                                    val result = try {
+                                        if (needsScreen && screen == null) {
+                                            foregroundUnavailable = true
+                                            GenAiPromptPolisher.Result(null)
+                                        } else if (current.cancelled || !prefs.serviceEnabled) {
+                                            GenAiPromptPolisher.Result(null)
+                                        } else {
+                                            genAiPromptPolisher.polish(
+                                                transcript = originalText,
+                                                systemPrompt = polishingConfiguration.systemPrompt,
+                                                requestedTemperature = polishingConfiguration.temperature
+                                            )
+                                        }
+                                    } finally {
+                                        if (screen != null) withContext(NonCancellable) {
+                                            ForegroundPolishingBridge.close(screen)
+                                        }
+                                    }
+                                    if (screen != null && !current.cancelled && prefs.serviceEnabled) {
+                                        awaitOriginalEditor(current)
+                                    }
+                                    backgroundBlocked = result.backgroundBlocked
+                                    current.polishingLengthRejected = result.lengthRejected
+                                    result.text
+                                }
                             }
                             current.polishingNanos = SystemClock.elapsedRealtimeNanos() - polishingStart
-                            if (!current.cancelled) setState(false, true, "processing")
+                            if (!current.cancelled) {
+                                setState(false, true, "processing")
+                                if (polishedText == null && prefs.serviceEnabled && current.polishingLengthRejected) {
+                                    Toast.makeText(context, R.string.polishing_length_rejected, Toast.LENGTH_SHORT).show()
+                                } else if (polishedText == null && prefs.serviceEnabled && current.historyAudioInputFileName == null) {
+                                    // Other History failures are reported in its completion toast.
+                                    val message = when {
+                                        foregroundUnavailable -> R.string.polishing_screen_unavailable
+                                        backgroundBlocked -> R.string.polishing_background_blocked
+                                        else -> R.string.polishing_failed_kept_original
+                                    }
+                                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                                }
+                            }
                             val stillEnabled = if (current.finalTextSettingsCaptured) {
                                 current.finalPolishingEnabled
                             } else {
@@ -473,7 +534,10 @@ class SpeechEngine private constructor(private val context: Context) {
                     current.cancelled = true
                     throw e
                 }
-                if (current.advancedLocale != null) {
+                if (e is MicrophoneException) {
+                    Log.w(TAG, "Microphone capture failed: ${e.message}")
+                    current.error = e.message ?: "Microphone capture failed."
+                } else if (current.advancedLocale != null) {
                     // SDK exceptions can contain private text or audio metadata; do not log them.
                     Log.e(TAG, "ML Kit Advanced dictation failed")
                     RecognitionDiagnostics.recordFailure(if (hasCompletedAudio) "file" else "live", e)
@@ -534,7 +598,8 @@ class SpeechEngine private constructor(private val context: Context) {
                         if (current.listener != null) {
                             current.historyRecognitionNanos?.let {
                                 current.listener.onHistoryTimings(
-                                    HistoryTimings(it, current.polishingNanos, current.polishingOutcome)
+                                    HistoryTimings(it, current.polishingNanos, current.polishingOutcome,
+                                        current.polishingLengthRejected)
                                 )
                             }
                             current.listener.onFinished(text, null)
@@ -544,13 +609,27 @@ class SpeechEngine private constructor(private val context: Context) {
                         if (current.listener != null) {
                             current.listener.onFinished(null, error)
                         } else {
-                            onError?.invoke(error ?: "Dictation failed.")
+                            val message = error ?: "Dictation failed."
+                            val notify = onError
+                            if (notify != null) notify(message)
+                            else Toast.makeText(context, message, Toast.LENGTH_LONG).show()
                         }
                     }
                 }
             }
         }
         return true
+    }
+
+    /** Give the original app a bounded chance to restore focus; insertion revalidates it again. */
+    private suspend fun awaitOriginalEditor(current: Session) {
+        val deadline = SystemClock.uptimeMillis() + 2_000L
+        while (session === current && !current.cancelled && prefs.serviceEnabled &&
+            SystemClock.uptimeMillis() < deadline) {
+            val service = DictationAccessibilityService.instance ?: break
+            if (service.isCapturedTargetReady()) break
+            delay(50)
+        }
     }
 
     /** Bounded positional reads: ignore the sender's seek offset and never open a URI/path. */
@@ -563,7 +642,7 @@ class SpeechEngine private constructor(private val context: Context) {
             require(OsConstants.S_ISREG(stat.st_mode)) { "audio_fd must refer to a regular file, not a pipe or device." }
             val size = stat.st_size
             require(size > 0 && size <= MAX_FILE_BYTES && size % 2L == 0L) {
-                "PCM file must have a nonzero even size of at most $MAX_FILE_BYTES bytes (120 seconds)."
+                "PCM file must have a nonzero even size of at most $MAX_FILE_BYTES bytes (300 seconds)."
             }
             val pcm = ByteArray(size.toInt())
             var offset = 0
@@ -1204,14 +1283,21 @@ class SpeechEngine private constructor(private val context: Context) {
         onStreamingChunk: suspend (ShortArray) -> Unit
     ): FloatArray {
         if (current.stopped || current.cancelled) return floatArrayOf()
+        fun <T> microphoneAction(message: String, action: () -> T): T = try {
+            action()
+        } catch (e: Exception) {
+            throw MicrophoneException(message, e)
+        }
         val minBytes = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-        check(minBytes > 0) { "Microphone format is unsupported ($minBytes)." }
+        if (minBytes <= 0) throw MicrophoneException("Microphone format is unsupported ($minBytes).")
         val recording = ShortArray(MAX_LIVE_SAMPLES)
         var count = 0
         var streamChunk = ShortArray(STREAM_CHUNK_SAMPLES)
         var streamChunkCount = 0
-        val audio = AudioRecord(MediaRecorder.AudioSource.MIC, SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT, maxOf(minBytes * 4, SAMPLE_RATE * 2))
+        val audio = microphoneAction("Could not open the microphone. Check microphone permission and connection.") {
+            AudioRecord(MediaRecorder.AudioSource.MIC, SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT, maxOf(minBytes * 4, SAMPLE_RATE * 2))
+        }
         suspend fun flushStreamingChunk() {
             val pending = streamChunk
             if (streamChunkCount > 0 && !current.cancelled) {
@@ -1220,12 +1306,41 @@ class SpeechEngine private constructor(private val context: Context) {
             }
         }
         try {
-            val preferredDevice = current.preferredMicrophone?.let { MicrophoneDevices.resolve(context, it) }
+            var selectionUnavailable = false
+            val preferredDevice = microphoneAction("The selected microphone is unavailable or could not be discovered. Check its connection.") {
+                val selected = current.preferredMicrophone
+                if (selected == null) MicrophoneDevices.automatic(context)
+                else try { MicrophoneDevices.resolve(context, selected) } catch (e: IllegalStateException) {
+                    if (current.microphoneLocked) throw e
+                    selectionUnavailable = true
+                    MicrophoneDevices.automatic(context)
+                }
+            } ?: throw MicrophoneException("No Bluetooth LE or built-in microphone is available.")
+            if (selectionUnavailable) mainHandler.post {
+                if (session === current && !current.cancelled) {
+                    val message = "Selected microphone unavailable; using automatic microphone selection."
+                    onError?.invoke(message) ?: Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                }
+            }
             var routeWarningSent = false
             var nextRouteCheck = 0L
-            fun checkPreferredRoute(routed: AudioDeviceInfo?) {
-                if (preferredDevice == null || current.stopped || current.cancelled) return
+            var routeDeadline = 0L
+            var routeConfirmed = false
+            var routeMismatchPending = false
+            fun checkPreferredRoute(routed: AudioDeviceInfo?): Boolean {
+                if (current.stopped || current.cancelled) return true
                 if (routed == null) {
+                    if (current.microphoneLocked) {
+                        if (!routeConfirmed && SystemClock.elapsedRealtime() < routeDeadline) {
+                            routeMismatchPending = true
+                            return false
+                        }
+                        throw MicrophoneException("Cannot verify the locked microphone. Reconnect it or unlock it in Settings.")
+                    }
+                    if (routeMismatchPending) {
+                        if (SystemClock.elapsedRealtime() < routeDeadline) return false
+                        routeMismatchPending = false
+                    }
                     if (!routeWarningSent) {
                         routeWarningSent = true
                         mainHandler.post {
@@ -1238,22 +1353,40 @@ class SpeechEngine private constructor(private val context: Context) {
                         }
                     }
                 } else {
-                    check(routed.id == preferredDevice.id) {
-                        "Android routed audio to a different microphone. Choose another microphone or System default."
+                    if (routed.id != preferredDevice.id) {
+                        if (!routeConfirmed && SystemClock.elapsedRealtime() < routeDeadline) {
+                            routeMismatchPending = true
+                            return false
+                        }
+                        if (current.microphoneLocked) throw MicrophoneException("Android routed audio to a different microphone. Reconnect the locked microphone or unlock it in Settings.")
+                        routeMismatchPending = false
+                        if (!routeWarningSent) {
+                            routeWarningSent = true
+                            mainHandler.post {
+                                if (session === current && !current.cancelled) {
+                                    val message = "Selected microphone unavailable; Android is using a different microphone."
+                                    onError?.invoke(message) ?: Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        }
+                        return true
                     }
+                    routeConfirmed = true
+                    routeMismatchPending = false
                     routeWarningSent = false
                 }
+                return true
             }
             synchronized(recorderLock) {
-                check(audio.state == AudioRecord.STATE_INITIALIZED) { "Microphone could not be initialized." }
+                if (audio.state != AudioRecord.STATE_INITIALIZED) throw MicrophoneException("Microphone could not be initialized. Check permission and connection.")
                 if (!current.stopped && !current.cancelled) {
-                    if (preferredDevice != null) {
-                        check(audio.setPreferredDevice(preferredDevice)) {
-                            "Android rejected the selected microphone. Choose another microphone or System default."
-                        }
+                    val accepted = microphoneAction("Could not select the microphone. Reconnect it or choose automatic selection.") {
+                        audio.setPreferredDevice(preferredDevice)
                     }
-                    audio.startRecording()
-                    check(audio.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "Microphone did not start." }
+                    if (!accepted && current.microphoneLocked) throw MicrophoneException("Android rejected the locked microphone. Reconnect it or unlock it in Settings.")
+                    microphoneAction("Microphone did not start. Check permission and connection.") { audio.startRecording() }
+                    if (audio.recordingState != AudioRecord.RECORDSTATE_RECORDING) throw MicrophoneException("Microphone did not start. Check permission and connection.")
+                    routeDeadline = SystemClock.elapsedRealtime() + MICROPHONE_ROUTE_SETTLE_MS
                     recorder = audio
                     if (current.owner == null && !current.localMicrophoneTrackingEnded) {
                         current.localMicrophoneCaptureActive = true
@@ -1274,25 +1407,32 @@ class SpeechEngine private constructor(private val context: Context) {
                 // Retain its result, then drain available frames without blocking.
                 val stopped = current.stopped
                 val requested = minOf(CAPTURE_READ_SAMPLES, recording.size - count)
-                val read = if (stopped) {
-                    audio.read(recording, count, requested, AudioRecord.READ_NON_BLOCKING)
-                } else {
-                    audio.read(recording, count, requested, AudioRecord.READ_BLOCKING)
+                val read = microphoneAction("Microphone read failed. Check its connection.") {
+                    if (stopped) audio.read(recording, count, requested, AudioRecord.READ_NON_BLOCKING)
+                    else audio.read(recording, count, requested, AudioRecord.READ_BLOCKING)
                 }
                 if (read > 0) {
-                    if ((preferredDevice != null || current.owner == null) &&
-                        SystemClock.elapsedRealtime() >= nextRouteCheck) {
-                        nextRouteCheck = SystemClock.elapsedRealtime() + 1000L
+                    if ((current.stopped || current.cancelled) && routeMismatchPending) break
+                    if (current.microphoneLocked && current.stopped) {
+                        // Stop can race a read or release the recorder; never retain an
+                        // unverified final buffer after strict routing has ended.
+                        val verified = synchronized(recorderLock) {
+                            recorder === audio && audio.recordingState == AudioRecord.RECORDSTATE_RECORDING &&
+                                runCatching { audio.routedDevice?.id == preferredDevice.id }.getOrDefault(false)
+                        }
+                        if (!verified) break
+                    }
+                    var acceptRoute = true
+                    if (current.microphoneLocked || SystemClock.elapsedRealtime() >= nextRouteCheck) {
                         val generation = synchronized(recorderLock) {
                             if (recorder !== audio || current.stopped || current.cancelled) {
                                 null
                             } else {
                                 // Query only after a successful read and while the recorder is
                                 // still owned. An unavailable default route is not a capture error.
-                                val routed = if (preferredDevice != null) audio.routedDevice else try {
-                                    audio.routedDevice
-                                } catch (_: Exception) { null }
-                                checkPreferredRoute(routed)
+                                val routed = microphoneAction("Could not check the microphone route.") { audio.routedDevice }
+                                acceptRoute = checkPreferredRoute(routed)
+                                nextRouteCheck = if (acceptRoute) SystemClock.elapsedRealtime() + 1000L else 0L
                                 if (current.owner == null && current.localMicrophoneCaptureActive &&
                                     current.localMicrophoneDeviceId != routed?.id) {
                                     current.localMicrophoneDeviceId = routed?.id
@@ -1302,6 +1442,8 @@ class SpeechEngine private constructor(private val context: Context) {
                         }
                         generation?.let { postLocalMicrophoneRouteChanged(current, it) }
                     }
+                    // Discard frames known to come from a different microphone while the route settles.
+                    if (!acceptRoute) continue
                     val readStart = count
                     count += read
                     // At the cap, stop reporting an active route before any suspendable
@@ -1326,7 +1468,7 @@ class SpeechEngine private constructor(private val context: Context) {
                 }
                 if (current.cancelled) break
                 if (current.stopped) break
-                check(read > 0) { "Microphone read failed ($read)." }
+                throw MicrophoneException("Microphone read failed ($read). Check its connection.")
             }
         } finally {
             // Release the microphone BEFORE waiting at the cap or initializing native ASR.

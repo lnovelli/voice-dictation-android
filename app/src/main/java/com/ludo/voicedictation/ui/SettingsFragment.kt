@@ -38,6 +38,7 @@ import com.ludo.voicedictation.accessibility.OverlayDiagnostics
 import com.ludo.voicedictation.asr.SpeechEngine
 import com.ludo.voicedictation.asr.AdvancedSpeechModel
 import com.ludo.voicedictation.asr.NemotronLanguages
+import com.ludo.voicedictation.asr.MicrophoneDevices
 import com.ludo.voicedictation.asr.RecognitionDiagnostics
 import com.ludo.voicedictation.data.AppPreferences
 import com.ludo.voicedictation.databinding.TabSettingsBinding
@@ -76,6 +77,8 @@ class SettingsFragment : Fragment() {
     private var mlkitCheckJob: Job? = null
     private var mlkitCheckGeneration = 0
     private var updatingPreviewToggle = false
+    private var microphoneRefreshGeneration = 0
+    private var updatingMicrophoneLock = false
     private val mlkitLocaleTags = listOf(
         "ar-SA", "cmn-Hans-CN", "cmn-Hant-TW", "da-DK", "de-DE", "en-US", "es-ES",
         "fr-FR", "hi-IN", "id-ID", "it-IT", "ja-JP", "ko-KR", "nl-NL", "pl-PL",
@@ -143,6 +146,7 @@ class SettingsFragment : Fragment() {
             if (!enabled) speechEngine.releaseEngine()
         }
         setupModelSelection()
+        setupMicrophoneSelection()
         setupPermissions()
         setupSliders()
         setupFocusAndOverlayBehavior()
@@ -241,6 +245,7 @@ class SettingsFragment : Fragment() {
 
     override fun onResume() {
         super.onResume()
+        refreshMicrophoneSelection()
         updatePermissionsStatus()
         updateModelStatus()
         checkMlkitStatus()
@@ -251,6 +256,75 @@ class SettingsFragment : Fragment() {
     override fun onPause() {
         diagnosticsRefreshHandler.removeCallbacks(diagnosticsRefresh)
         super.onPause()
+    }
+
+    private fun setupMicrophoneSelection() {
+        binding.checkMicrophoneLocked.setOnCheckedChangeListener { _, checked ->
+            if (!updatingMicrophoneLock) prefs.microphoneLocked = checked
+        }
+        binding.btnChooseMicrophone.setOnClickListener {
+            val context = requireContext()
+            viewLifecycleOwner.lifecycleScope.launch {
+                val choices = withContext(Dispatchers.IO) { runCatching { MicrophoneDevices.available(context) } }
+                if (_binding == null) return@launch
+                if (choices.isFailure) {
+                    Toast.makeText(context, "Could not discover microphones.", Toast.LENGTH_LONG).show()
+                    return@launch
+                }
+                val devices = choices.getOrThrow()
+                val selected = prefs.preferredMicrophone
+                val selectedIndex = if (selected == null) 0 else devices.indexOfFirst { it.unique && it.key == selected }
+                    .let { if (it < 0) -1 else it + 1 }
+                val labels = arrayOf("Automatic (Bluetooth LE, then built-in)") + devices.map {
+                    it.label + if (it.unique) "" else " (indistinguishable; unavailable)"
+                }
+                MaterialAlertDialogBuilder(context)
+                    .setTitle("Choose microphone")
+                    .setSingleChoiceItems(labels, selectedIndex) { dialog, index ->
+                        if (index == 0) {
+                            if (!prefs.persistPreferredMicrophone(null)) Toast.makeText(context, "Could not save microphone selection.", Toast.LENGTH_LONG).show()
+                            refreshMicrophoneSelection()
+                        } else {
+                            val choice = devices[index - 1]
+                            viewLifecycleOwner.lifecycleScope.launch {
+                                val available = withContext(Dispatchers.IO) {
+                                    runCatching { choice.unique && MicrophoneDevices.resolve(context, choice.key).id == choice.device.id }.getOrDefault(false)
+                                }
+                                if (!available) Toast.makeText(context, "Microphone unavailable or indistinguishable. Try again.", Toast.LENGTH_LONG).show()
+                                else if (!prefs.persistPreferredMicrophone(choice.key)) Toast.makeText(context, "Could not save microphone selection.", Toast.LENGTH_LONG).show()
+                                refreshMicrophoneSelection()
+                            }
+                        }
+                        dialog.dismiss()
+                    }
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .show()
+            }
+        }
+    }
+
+    private fun refreshMicrophoneSelection() {
+        val view = _binding ?: return
+        val selected = prefs.preferredMicrophone
+        val generation = ++microphoneRefreshGeneration
+        updatingMicrophoneLock = true
+        view.checkMicrophoneLocked.isEnabled = selected != null
+        view.checkMicrophoneLocked.isChecked = prefs.microphoneLocked
+        updatingMicrophoneLock = false
+        if (selected == null) {
+            view.tvMicrophoneSelection.text = "Automatic (Bluetooth LE, then built-in)"
+            return
+        }
+        view.tvMicrophoneSelection.text = "Checking selected microphone…"
+        val context = requireContext()
+        viewLifecycleOwner.lifecycleScope.launch {
+            val choice = withContext(Dispatchers.IO) {
+                runCatching { MicrophoneDevices.available(context).singleOrNull { it.unique && it.key == selected } }.getOrNull()
+            }
+            if (_binding != null && generation == microphoneRefreshGeneration && prefs.preferredMicrophone == selected) {
+                binding.tvMicrophoneSelection.text = choice?.label ?: "Selected microphone unavailable or indistinguishable"
+            }
+        }
     }
 
     private fun setupModelSelection() {
@@ -894,6 +968,10 @@ class SettingsFragment : Fragment() {
     }
 
     private fun setupFocusAndOverlayBehavior() {
+        binding.switchCopySuccessfulDictation.isChecked = prefs.copySuccessfulDictation
+        binding.switchCopySuccessfulDictation.setOnCheckedChangeListener { _, enabled ->
+            prefs.copySuccessfulDictation = enabled
+        }
         binding.switchAlwaysShowOverlay.isChecked = prefs.alwaysShowOverlay
         binding.switchAlwaysShowOverlay.setOnCheckedChangeListener { _, enabled ->
             prefs.alwaysShowOverlay = enabled

@@ -50,10 +50,11 @@ not STOP.
 ### Completed PCM file (command 4)
 
 Pass a readable regular-file descriptor containing raw signed mono PCM16LE at
-16 kHz—no WAV header. Size must be nonzero, even, and at most 3,840,000 bytes
-(120 seconds). Pipes, sockets, devices and paths/URIs are rejected. The provider
-reads from offset zero, validates the file, closes its descriptor on every path and
-does not open the microphone.
+16 kHz—no WAV header. Size must be nonzero, even, and at most 9,600,000 bytes
+(300 seconds) in this provider source. Providers predating this limit still enforce
+3,840,000 bytes (120 seconds). Pipes, sockets, devices and paths/URIs are rejected.
+The provider reads from offset zero, validates the file, closes its descriptor on every
+path and does not open the microphone.
 
 ```kotlin
 val id = UUID.randomUUID().toString()
@@ -110,8 +111,9 @@ event. Remote PCM flow ends with FINISH and EOF → `processing` → terminal ev
 States may repeat.
 
 The total session timeout is 15 minutes. A new live session is limited to ten
-minutes; completed files to 120 seconds; remote PCM to five minutes. These limits
-are independent. Do not start a new request while an old session is still draining.
+minutes; completed files to 300 seconds in this provider source (older providers
+retain 120 seconds); remote PCM to five minutes. These limits are independent. Do not
+start a new request while an old session is still draining.
 
 Only RESULT is authoritative. Cancellation, callback death/failure, unbind, service
 teardown or timeout suppresses output. Native inference already executing may not be
